@@ -16,6 +16,11 @@ helm upgrade mongo-explorer oci://ghcr.io/openeverest/charts/plugin-mongodb-expl
    -n everest-system --install
 ```
 
+The chart always registers the `Plugin` as `plugin-mongodb-explorer`, whatever the release
+name. Upgrading from a release that named the `Plugin` after the release (`mongo-explorer`)
+replaces that `Plugin` with the new one; its UI pages move from `/plugins/mongo-explorer/…`
+to `/plugins/plugin-mongodb-explorer/…`.
+
 ## Uninstall
 
 ```bash
