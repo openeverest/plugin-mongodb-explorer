@@ -195,7 +195,7 @@ export const QueryEditor = ({ label, mode, compact = false, value, onChange, onR
           overflow: 'hidden',
           '& .cm-editor': { minHeight: compact ? 72 : 180 },
           '& .cm-content': MONOSPACE_SX,
-          '& .cm-gutters': MONOSPACE_SX,
+          '& .cm-gutters': { ...MONOSPACE_SX, display: 'none' },
         }}
       />
     </Box>
