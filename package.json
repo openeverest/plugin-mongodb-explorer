@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "node --import tsx --test test/query-editor.utils.test.ts",
+    "test": "node --import tsx --test test/*.test.ts",
     "preview": "vite preview --port 3001"
   },
   "dependencies": {

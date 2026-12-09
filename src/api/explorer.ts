@@ -95,12 +95,24 @@ export async function runWorkbenchQuery(
   collection: string,
   mode: WorkbenchQueryMode,
   query: string,
+  page: number,
+  pageSize: number,
   signal?: AbortSignal
 ): Promise<WorkbenchQueryResult> {
   return apiFetch('/workbench/query', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ k8sCluster, cluster, namespace, db, collection, mode, query }),
+    body: JSON.stringify({
+      k8sCluster,
+      cluster,
+      namespace,
+      db,
+      collection,
+      mode,
+      query,
+      page,
+      pageSize,
+    }),
     signal,
   });
 }

@@ -2,7 +2,7 @@ import { Paper, Table, TableBody, TableCell, TableContainer, TableHead, TableRow
 import type { MongoDocument } from 'api/explorer.types';
 import { MONOSPACE_SX } from 'components/surface.constants';
 import { Messages } from '../query-panel.messages';
-import { formatCellValue, resultColumns } from '../query-panel.utils';
+import { formatCellValue } from '../query-panel.utils';
 import type { CellDetail } from '../cell-detail-dialog/cell-detail-dialog';
 
 const CELL_SX = {
@@ -16,12 +16,11 @@ const CELL_SX = {
 
 interface ResultsTableProps {
   documents: MongoDocument[];
+  columns: string[];
   onCellClick: (detail: CellDetail) => void;
 }
 
-export const ResultsTable = ({ documents, onCellClick }: ResultsTableProps) => {
-  const columns = resultColumns(documents);
-
+export const ResultsTable = ({ documents, columns, onCellClick }: ResultsTableProps) => {
   return (
     <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 420 }}>
       <Table size="small" stickyHeader>

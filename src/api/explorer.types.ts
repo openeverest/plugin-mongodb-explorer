@@ -57,6 +57,9 @@ export type WorkbenchQueryMode = 'find' | 'aggregate';
 export interface WorkbenchQueryResult {
   documents: MongoDocument[];
   durationMs: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
 }
 
 export interface QueryHistoryEntry {
