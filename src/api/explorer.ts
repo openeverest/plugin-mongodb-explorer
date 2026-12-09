@@ -1,6 +1,12 @@
 import { extractErrorMessage } from 'utils/error-message';
 import { pluginFetch } from './plugin-runtime';
-import type { ClusterOverview, MongoDocument, MongoInstanceTarget } from './explorer.types';
+import type {
+  ClusterOverview,
+  MongoDocument,
+  MongoInstanceTarget,
+  WorkbenchQueryMode,
+  WorkbenchQueryResult,
+} from './explorer.types';
 
 // Goes through api.fetch() so the host proxy attaches the session and forwards
 // the X-Everest-User JWT to the backend.
@@ -79,4 +85,22 @@ export async function runQuery(
 
 export async function fetchOverview(k8sCluster: string, cluster: string, namespace: string): Promise<ClusterOverview> {
   return apiFetch(`/overview?${targetQuery(k8sCluster, cluster, namespace)}`);
+}
+
+export async function runWorkbenchQuery(
+  k8sCluster: string,
+  cluster: string,
+  namespace: string,
+  db: string,
+  collection: string,
+  mode: WorkbenchQueryMode,
+  query: string,
+  signal?: AbortSignal
+): Promise<WorkbenchQueryResult> {
+  return apiFetch('/workbench/query', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ k8sCluster, cluster, namespace, db, collection, mode, query }),
+    signal,
+  });
 }

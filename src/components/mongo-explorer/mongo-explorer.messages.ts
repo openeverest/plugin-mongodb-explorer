@@ -1,4 +1,4 @@
 export const Messages = {
   databases: 'Databases',
-  query: 'Query',
+  query: 'Query workbench',
 };

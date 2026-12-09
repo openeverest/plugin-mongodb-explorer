@@ -51,3 +51,19 @@ export interface ClusterOverview {
 }
 
 export type MongoDocument = Record<string, unknown>;
+
+export type WorkbenchQueryMode = 'find' | 'aggregate';
+
+export interface WorkbenchQueryResult {
+  documents: MongoDocument[];
+  durationMs: number;
+}
+
+export interface QueryHistoryEntry {
+  id: string;
+  db: string;
+  collection: string;
+  mode: WorkbenchQueryMode;
+  query: string;
+  runAt: string;
+}

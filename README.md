@@ -5,8 +5,10 @@ A generic plugin for [OpenEverest](https://github.com/openeverest/openeverest) t
 
 - Discover available OpenEverest-managed MongoDB instances from the sidebar
 - Browse databases and collections in the cluster
-- Run `find` queries with filter, projection, limit, and sort
+- Write and run `find` queries and aggregation pipelines with MongoDB Extended JSON
+- Reuse recent queries and start from built-in examples
 - View results as a table or raw JSON
+- See query duration and copy results without exposing database credentials
 
 ## Install with Helm
 
@@ -154,6 +156,19 @@ GET /v1/clusters/{cluster}/namespaces/{namespace}/instances/{name}/connection
 
 The selected OpenEverest version must provide the v2 cluster/namespace/instance
 API and connection endpoint.
+
+### Query workbench
+
+`POST /api/workbench/query` accepts a read-only `find` or `aggregate` query.
+Queries are decoded as MongoDB Extended JSON in the backend, so values such as
+`ObjectId` and `Date` keep their BSON types.
+
+Find mode accepts an object with `filter`, `projection`, `sort`, and `limit`
+fields. Aggregate mode accepts a pipeline array. Requests are capped at 1,000
+documents and 25 seconds; `$out` and `$merge` are rejected so the workbench
+remains read-only.
+
+The existing `POST /api/query` endpoint remains available for compatibility.
 
 ## License
 

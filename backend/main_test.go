@@ -48,6 +48,140 @@ func TestBuildMongoURIStripsDuplicatePort(t *testing.T) {
 	}
 }
 
+func TestParseWorkbenchFindQuery(t *testing.T) {
+	query, err := parseWorkbenchQuery("find", `{
+		"filter": {"_id": {"$oid": "507f1f77bcf86cd799439011"}, "active": true},
+		"projection": {"name": 1, "password": 0},
+		"sort": {"createdAt": -1},
+		"limit": 25
+	}`)
+	if err != nil {
+		t.Fatalf("parseWorkbenchQuery() error = %v", err)
+	}
+	if query.mode != "find" {
+		t.Fatalf("mode = %q, want find", query.mode)
+	}
+	if query.limit != 25 {
+		t.Fatalf("limit = %d, want 25", query.limit)
+	}
+	if _, ok := query.filter["active"]; !ok {
+		t.Fatal("filter did not preserve fields")
+	}
+	if _, ok := query.projection["name"]; !ok {
+		t.Fatal("projection did not preserve fields")
+	}
+	if _, ok := query.sort["createdAt"]; !ok {
+		t.Fatal("sort did not preserve fields")
+	}
+}
+
+func TestParseWorkbenchFindDefaultsAndValidation(t *testing.T) {
+	query, err := parseWorkbenchQuery("find", `{}`)
+	if err != nil {
+		t.Fatalf("parseWorkbenchQuery() error = %v", err)
+	}
+	if query.limit != defaultQueryLimit {
+		t.Fatalf("default limit = %d, want %d", query.limit, defaultQueryLimit)
+	}
+
+	for _, test := range []struct {
+		name   string
+		source string
+	}{
+		{name: "wrong root", source: `[]`},
+		{name: "unknown field", source: `{"delete": true}`},
+		{name: "zero limit", source: `{"limit": 0}`},
+		{name: "excessive limit", source: `{"limit": 1001}`},
+		{name: "fractional limit", source: `{"limit": 1.5}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := parseWorkbenchQuery("find", test.source); err == nil {
+				t.Fatal("parseWorkbenchQuery() expected an error")
+			}
+		})
+	}
+}
+
+func TestParseWorkbenchAggregation(t *testing.T) {
+	query, err := parseWorkbenchQuery("aggregate", `[
+		{"$match": {"createdAt": {"$gte": {"$date": "2026-01-01T00:00:00Z"}}}},
+		{"$sort": {"createdAt": -1}},
+		{"$limit": 50}
+	]`)
+	if err != nil {
+		t.Fatalf("parseWorkbenchQuery() error = %v", err)
+	}
+	if len(query.pipeline) != 4 {
+		t.Fatalf("pipeline length = %d, want 4 including safety limit", len(query.pipeline))
+	}
+	if query.pipeline[len(query.pipeline)-1][0].Key != "$limit" {
+		t.Fatalf("last stage = %q, want $limit", query.pipeline[len(query.pipeline)-1][0].Key)
+	}
+}
+
+func TestParseWorkbenchAggregationRejectsWrites(t *testing.T) {
+	for _, source := range []string{
+		`[{"$out": "archive"}]`,
+		`[{"$merge": {"into": "archive"}}]`,
+	} {
+		if _, err := parseWorkbenchQuery("aggregate", source); err == nil {
+			t.Fatalf("parseWorkbenchQuery(%s) expected an error", source)
+		}
+	}
+}
+
+func TestHandleWorkbenchQueryValidatesBeforeConnecting(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "unsupported mode",
+			body: `{"cluster":"mongo","namespace":"db","db":"app","collection":"users","mode":"shell","query":""}`,
+		},
+		{
+			name: "unsafe aggregation",
+			body: `{"cluster":"mongo","namespace":"db","db":"app","collection":"users","mode":"aggregate","query":"[{\"$out\":\"archive\"}]"}`,
+		},
+		{
+			name: "trailing JSON",
+			body: `{"cluster":"mongo","namespace":"db","db":"app","collection":"users","mode":"find","query":"{}"} {}`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/api/workbench/query", strings.NewReader(test.body))
+			request.Header.Set("X-Everest-User", "secret-jwt")
+			recorder := httptest.NewRecorder()
+
+			newMux().ServeHTTP(recorder, request)
+
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want %d; body = %s", recorder.Code, http.StatusBadRequest, recorder.Body.String())
+			}
+			if strings.Contains(recorder.Body.String(), "secret-jwt") {
+				t.Fatal("validation error exposed the user token")
+			}
+		})
+	}
+}
+
+func TestHandleWorkbenchQueryRequiresAuth(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/workbench/query",
+		strings.NewReader(`{"cluster":"mongo","namespace":"db","db":"app","collection":"users","mode":"find","query":"{}"}`),
+	)
+
+	newMux().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusUnauthorized)
+	}
+}
+
 func TestDiscoverMongoInstances(t *testing.T) {
 	var authorizationHeaders []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

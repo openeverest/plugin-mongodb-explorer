@@ -688,6 +688,261 @@ type QueryRequest struct {
 	Limit      int64          `json:"limit"`
 }
 
+const (
+	defaultQueryLimit        = int64(20)
+	maxQueryLimit            = int64(1000)
+	maxWorkbenchPipelineSize = 100
+	maxWorkbenchRequestSize  = 128 * 1024
+)
+
+// WorkbenchQueryRequest is the read-only query format used by the workbench.
+// Query remains Extended JSON until it reaches the MongoDB driver so BSON
+// literals such as ObjectId and Date are preserved.
+type WorkbenchQueryRequest struct {
+	K8sCluster string `json:"k8sCluster"`
+	Cluster    string `json:"cluster"`
+	Namespace  string `json:"namespace"`
+	DB         string `json:"db"`
+	Collection string `json:"collection"`
+	Mode       string `json:"mode"`
+	Query      string `json:"query"`
+}
+
+type parsedWorkbenchQuery struct {
+	mode       string
+	filter     bson.M
+	projection bson.M
+	sort       bson.M
+	limit      int64
+	pipeline   mongo.Pipeline
+}
+
+func bsonDocument(value any, field string) (bson.M, error) {
+	switch document := value.(type) {
+	case bson.M:
+		return document, nil
+	case bson.D:
+		return document.Map(), nil
+	default:
+		return nil, fmt.Errorf("%s must be an object", field)
+	}
+}
+
+func bsonInteger(value any, field string) (int64, error) {
+	switch number := value.(type) {
+	case int32:
+		return int64(number), nil
+	case int64:
+		return number, nil
+	case int:
+		return int64(number), nil
+	case float64:
+		if number != float64(int64(number)) {
+			return 0, fmt.Errorf("%s must be an integer", field)
+		}
+		return int64(number), nil
+	default:
+		return 0, fmt.Errorf("%s must be an integer", field)
+	}
+}
+
+func parseWorkbenchQuery(mode, source string) (*parsedWorkbenchQuery, error) {
+	switch mode {
+	case "find":
+		var command bson.M
+		if err := bson.UnmarshalExtJSON([]byte(source), false, &command); err != nil {
+			return nil, fmt.Errorf("invalid Extended JSON query: %w", err)
+		}
+
+		for key := range command {
+			switch key {
+			case "filter", "projection", "sort", "limit":
+			default:
+				return nil, fmt.Errorf("find query contains unsupported field %q", key)
+			}
+		}
+
+		parsed := &parsedWorkbenchQuery{
+			mode:   mode,
+			filter: bson.M{},
+			limit:  defaultQueryLimit,
+		}
+		for field, destination := range map[string]*bson.M{
+			"filter":     &parsed.filter,
+			"projection": &parsed.projection,
+			"sort":       &parsed.sort,
+		} {
+			if value, ok := command[field]; ok {
+				document, err := bsonDocument(value, field)
+				if err != nil {
+					return nil, err
+				}
+				*destination = document
+			}
+		}
+		if value, ok := command["limit"]; ok {
+			limit, err := bsonInteger(value, "limit")
+			if err != nil {
+				return nil, err
+			}
+			if limit < 1 || limit > maxQueryLimit {
+				return nil, fmt.Errorf("limit must be between 1 and %d", maxQueryLimit)
+			}
+			parsed.limit = limit
+		}
+		return parsed, nil
+
+	case "aggregate":
+		var stages bson.A
+		if err := bson.UnmarshalExtJSON([]byte(source), false, &stages); err != nil {
+			return nil, fmt.Errorf("invalid Extended JSON pipeline: %w", err)
+		}
+		if len(stages) == 0 {
+			return nil, fmt.Errorf("aggregation pipeline must contain at least one stage")
+		}
+		if len(stages) > maxWorkbenchPipelineSize {
+			return nil, fmt.Errorf("aggregation pipeline cannot exceed %d stages", maxWorkbenchPipelineSize)
+		}
+
+		pipeline := make(mongo.Pipeline, 0, len(stages)+1)
+		for index, value := range stages {
+			stage, err := bsonDocument(value, fmt.Sprintf("pipeline stage %d", index+1))
+			if err != nil {
+				return nil, err
+			}
+			if len(stage) != 1 {
+				return nil, fmt.Errorf("pipeline stage %d must contain exactly one operator", index+1)
+			}
+			if _, exists := stage["$out"]; exists {
+				return nil, fmt.Errorf("pipeline stage $out is disabled in the read-only workbench")
+			}
+			if _, exists := stage["$merge"]; exists {
+				return nil, fmt.Errorf("pipeline stage $merge is disabled in the read-only workbench")
+			}
+			if value, exists := stage["$limit"]; exists {
+				limit, err := bsonInteger(value, "$limit")
+				if err != nil {
+					return nil, err
+				}
+				if limit < 1 || limit > maxQueryLimit {
+					return nil, fmt.Errorf("$limit must be between 1 and %d", maxQueryLimit)
+				}
+			}
+			pipeline = append(pipeline, bson.D{{Key: stageKey(stage), Value: stage[stageKey(stage)]}})
+		}
+		pipeline = append(pipeline, bson.D{{Key: "$limit", Value: maxQueryLimit}})
+		return &parsedWorkbenchQuery{mode: mode, pipeline: pipeline}, nil
+
+	default:
+		return nil, fmt.Errorf("mode must be %q or %q", "find", "aggregate")
+	}
+}
+
+func stageKey(stage bson.M) string {
+	for key := range stage {
+		return key
+	}
+	return ""
+}
+
+func collectExtJSONDocuments(ctx context.Context, cursor *mongo.Cursor) ([]json.RawMessage, error) {
+	documents := make([]json.RawMessage, 0)
+	for cursor.Next(ctx) {
+		encoded, err := bson.MarshalExtJSON(cursor.Current, false, false)
+		if err != nil {
+			return nil, fmt.Errorf("encode document as Extended JSON: %w", err)
+		}
+		documents = append(documents, json.RawMessage(encoded))
+	}
+	if err := cursor.Err(); err != nil {
+		return nil, err
+	}
+	return documents, nil
+}
+
+// POST /api/workbench/query
+func handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
+	jwt, err := extractJWT(r)
+	if err != nil {
+		apiError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxWorkbenchRequestSize)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var req WorkbenchQueryRequest
+	if err := decoder.Decode(&req); err != nil {
+		apiError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
+	var trailing json.RawMessage
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		apiError(w, http.StatusBadRequest, "request body must contain one JSON object")
+		return
+	}
+	if req.Cluster == "" || req.Namespace == "" || req.DB == "" || req.Collection == "" {
+		apiError(w, http.StatusBadRequest, "cluster, namespace, db, and collection are required")
+		return
+	}
+	if req.K8sCluster == "" {
+		req.K8sCluster = "main"
+	}
+
+	query, err := parseWorkbenchQuery(req.Mode, req.Query)
+	if err != nil {
+		apiError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	creds, err := getCredentials(ctx, jwt, req.K8sCluster, req.Namespace, req.Cluster)
+	if err != nil {
+		apiError(w, http.StatusBadGateway, "failed to get credentials: "+err.Error())
+		return
+	}
+	client, err := getMongoClient(ctx, creds, req.K8sCluster+"/"+req.Namespace+"/"+req.Cluster)
+	if err != nil {
+		apiError(w, http.StatusInternalServerError, "mongo connect: "+err.Error())
+		return
+	}
+
+	collection := client.Database(req.DB).Collection(req.Collection)
+	started := time.Now()
+	var cursor *mongo.Cursor
+	switch query.mode {
+	case "find":
+		options := options.Find().
+			SetLimit(query.limit).
+			SetMaxTime(25 * time.Second)
+		if len(query.projection) > 0 {
+			options.SetProjection(query.projection)
+		}
+		if len(query.sort) > 0 {
+			options.SetSort(query.sort)
+		}
+		cursor, err = collection.Find(ctx, query.filter, options)
+	case "aggregate":
+		cursor, err = collection.Aggregate(ctx, query.pipeline, options.Aggregate().SetMaxTime(25*time.Second))
+	}
+	if err != nil {
+		apiError(w, http.StatusInternalServerError, query.mode+" query failed: "+err.Error())
+		return
+	}
+	defer cursor.Close(ctx)
+
+	documents, err := collectExtJSONDocuments(ctx, cursor)
+	if err != nil {
+		apiError(w, http.StatusInternalServerError, "read query results: "+err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{
+		"documents":  documents,
+		"durationMs": time.Since(started).Milliseconds(),
+	})
+}
+
 // POST /api/query
 func handleQuery(w http.ResponseWriter, r *http.Request) {
 	jwt, err := extractJWT(r)
@@ -827,6 +1082,7 @@ func newMux() *http.ServeMux {
 	mux.HandleFunc("GET /api/databases/{db}/collections", handleListCollections)
 	mux.HandleFunc("GET /api/overview", handleOverview)
 	mux.HandleFunc("POST /api/query", handleQuery)
+	mux.HandleFunc("POST /api/workbench/query", handleWorkbenchQuery)
 
 	// Health check — used by the host for plugin liveness tracking.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
