@@ -28,6 +28,8 @@ import type {
 } from 'api/explorer.types';
 import { errorText } from 'utils/error-message';
 import { CODE_BLOCK_SX, MONOSPACE_SX } from 'components/surface.constants';
+import { QueryEditor } from 'components/query-editor/query-editor';
+import { formatQuerySource, validateQuerySource } from 'components/query-editor/query-editor.utils';
 import { Messages } from './query-panel.messages';
 import { CellDetailDialog, type CellDetail } from './cell-detail-dialog/cell-detail-dialog';
 import { ResultsTable } from './results-table/results-table';
@@ -145,31 +147,15 @@ export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialC
 
   const query = queries[mode];
 
-  const validateQuery = () => {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(query);
-    } catch {
-      throw new Error(Messages.invalidQuery);
-    }
-    if (mode === 'find' && (!parsed || Array.isArray(parsed) || typeof parsed !== 'object')) {
-      throw new Error(Messages.findMustBeObject);
-    }
-    if (mode === 'aggregate' && !Array.isArray(parsed)) {
-      throw new Error(Messages.aggregateMustBeArray);
-    }
-  };
-
   const handleRun = () => {
     if (!db.trim() || !collection.trim()) {
       setError(Messages.missingTarget);
       return;
     }
 
-    try {
-      validateQuery();
-    } catch (e: unknown) {
-      setError(errorText(e));
+    const validationError = validateQuerySource(mode, query);
+    if (validationError) {
+      setError(validationError);
       return;
     }
 
@@ -224,7 +210,7 @@ export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialC
 
   const formatQuery = () => {
     try {
-      updateQuery(JSON.stringify(JSON.parse(query), null, 2));
+      updateQuery(formatQuerySource(query));
     } catch {
       setError(Messages.invalidQuery);
     }
@@ -316,42 +302,20 @@ export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialC
             {loading ? Messages.cancel : Messages.run}
           </Button>
         </Stack>
-        <TextField
+        <QueryEditor
           label={mode === 'find' ? Messages.findEditor : Messages.aggregateEditor}
-          fullWidth
-          multiline
-          minRows={10}
-          maxRows={18}
+          mode={mode}
           value={query}
-          onChange={(event) => updateQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
-              event.preventDefault();
-              handleRun();
-            }
-          }}
-          slotProps={{
-            input: {
-              sx: {
-                ...MONOSPACE_SX,
-                fontSize: '0.8125rem',
-                lineHeight: 1.55,
-                borderRadius: 0,
-              },
-            },
-          }}
-          variant="outlined"
-          sx={{
-            '& .MuiOutlinedInput-notchedOutline': { border: 0 },
-            '& .MuiFormLabel-root': { bgcolor: 'background.paper', px: 0.5 },
-          }}
+          onChange={updateQuery}
+          onRun={handleRun}
         />
         <Typography
           variant="caption"
           color="text.secondary"
           sx={{ display: 'block', px: 1.5, pb: 1 }}
         >
-          {mode === 'find' ? Messages.findHint : Messages.aggregateHint} Press Ctrl/Cmd+Enter to run.
+          {mode === 'find' ? Messages.findHint : Messages.aggregateHint} Press Ctrl/Cmd+Enter to run; use
+          Ctrl+Space for MongoDB operator completion.
         </Typography>
       </Box>
 

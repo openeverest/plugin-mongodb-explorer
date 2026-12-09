@@ -20,8 +20,6 @@ export const Messages = {
   cancel: 'Cancel',
   missingTarget: 'Enter a database and collection name.',
   invalidQuery: 'Query is not valid JSON.',
-  findMustBeObject: 'A find query must be a JSON object.',
-  aggregateMustBeArray: 'An aggregation pipeline must be a JSON array.',
   documentsReturned: (count: number) => `${count} document${count === 1 ? '' : 's'} returned`,
   duration: (durationMs: number) => `${durationMs} ms`,
   table: 'Table',
