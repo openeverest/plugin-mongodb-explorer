@@ -80,8 +80,8 @@ func TestParseWorkbenchFindDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseWorkbenchQuery() error = %v", err)
 	}
-	if query.limit != defaultQueryLimit {
-		t.Fatalf("default limit = %d, want %d", query.limit, defaultQueryLimit)
+	if query.limit != maxQueryLimit {
+		t.Fatalf("default limit = %d, want %d", query.limit, maxQueryLimit)
 	}
 
 	for _, test := range []struct {
@@ -111,11 +111,53 @@ func TestParseWorkbenchAggregation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseWorkbenchQuery() error = %v", err)
 	}
-	if len(query.pipeline) != 4 {
-		t.Fatalf("pipeline length = %d, want 4 including safety limit", len(query.pipeline))
+	if len(query.pipeline) != 3 {
+		t.Fatalf("pipeline length = %d, want 3 before paging limits are added", len(query.pipeline))
 	}
-	if query.pipeline[len(query.pipeline)-1][0].Key != "$limit" {
-		t.Fatalf("last stage = %q, want $limit", query.pipeline[len(query.pipeline)-1][0].Key)
+	if query.limit != 50 {
+		t.Fatalf("query limit = %d, want 50", query.limit)
+	}
+}
+
+func TestQueryPageWindow(t *testing.T) {
+	skip, limit, err := queryPageWindow(2, 20, maxQueryLimit)
+	if err != nil {
+		t.Fatalf("queryPageWindow() error = %v", err)
+	}
+	if skip != 40 || limit != 21 {
+		t.Fatalf("window = (%d, %d), want (40, 21)", skip, limit)
+	}
+
+	skip, limit, err = queryPageWindow(9, 100, maxQueryLimit)
+	if err != nil {
+		t.Fatalf("queryPageWindow() error = %v", err)
+	}
+	if skip != 900 || limit != 100 {
+		t.Fatalf("last window = (%d, %d), want (900, 100)", skip, limit)
+	}
+
+	skip, limit, err = queryPageWindow(10, 100, maxQueryLimit)
+	if err != nil {
+		t.Fatalf("queryPageWindow() error = %v", err)
+	}
+	if skip != 1000 || limit != 0 {
+		t.Fatalf("exhausted window = (%d, %d), want (1000, 0)", skip, limit)
+	}
+}
+
+func TestQueryPageWindowValidation(t *testing.T) {
+	for _, test := range []struct {
+		page     int
+		pageSize int
+	}{
+		{page: -1, pageSize: 20},
+		{page: 0, pageSize: 0},
+		{page: 0, pageSize: 101},
+		{page: 101, pageSize: 10},
+	} {
+		if _, _, err := queryPageWindow(test.page, test.pageSize, maxQueryLimit); err == nil {
+			t.Fatalf("queryPageWindow(%d, %d) expected an error", test.page, test.pageSize)
+		}
 	}
 }
 

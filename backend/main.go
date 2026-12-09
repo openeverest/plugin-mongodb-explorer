@@ -689,8 +689,9 @@ type QueryRequest struct {
 }
 
 const (
-	defaultQueryLimit        = int64(20)
 	maxQueryLimit            = int64(1000)
+	defaultQueryPageSize     = 20
+	maxQueryPageSize         = 100
 	maxWorkbenchPipelineSize = 100
 	maxWorkbenchRequestSize  = 128 * 1024
 )
@@ -706,6 +707,8 @@ type WorkbenchQueryRequest struct {
 	Collection string `json:"collection"`
 	Mode       string `json:"mode"`
 	Query      string `json:"query"`
+	Page       int    `json:"page"`
+	PageSize   int    `json:"pageSize"`
 }
 
 type parsedWorkbenchQuery struct {
@@ -765,7 +768,7 @@ func parseWorkbenchQuery(mode, source string) (*parsedWorkbenchQuery, error) {
 		parsed := &parsedWorkbenchQuery{
 			mode:   mode,
 			filter: bson.M{},
-			limit:  defaultQueryLimit,
+			limit:  maxQueryLimit,
 		}
 		for field, destination := range map[string]*bson.M{
 			"filter":     &parsed.filter,
@@ -804,7 +807,8 @@ func parseWorkbenchQuery(mode, source string) (*parsedWorkbenchQuery, error) {
 			return nil, fmt.Errorf("aggregation pipeline cannot exceed %d stages", maxWorkbenchPipelineSize)
 		}
 
-		pipeline := make(mongo.Pipeline, 0, len(stages)+1)
+		pipeline := make(mongo.Pipeline, 0, len(stages)+2)
+		totalLimit := maxQueryLimit
 		for index, value := range stages {
 			stage, err := bsonDocument(value, fmt.Sprintf("pipeline stage %d", index+1))
 			if err != nil {
@@ -827,15 +831,37 @@ func parseWorkbenchQuery(mode, source string) (*parsedWorkbenchQuery, error) {
 				if limit < 1 || limit > maxQueryLimit {
 					return nil, fmt.Errorf("$limit must be between 1 and %d", maxQueryLimit)
 				}
+				totalLimit = min(totalLimit, limit)
 			}
 			pipeline = append(pipeline, bson.D{{Key: stageKey(stage), Value: stage[stageKey(stage)]}})
 		}
-		pipeline = append(pipeline, bson.D{{Key: "$limit", Value: maxQueryLimit}})
-		return &parsedWorkbenchQuery{mode: mode, pipeline: pipeline}, nil
+		return &parsedWorkbenchQuery{mode: mode, pipeline: pipeline, limit: totalLimit}, nil
 
 	default:
 		return nil, fmt.Errorf("mode must be %q or %q", "find", "aggregate")
 	}
+}
+
+func queryPageWindow(page, pageSize int, totalLimit int64) (skip, fetchLimit int64, err error) {
+	if page < 0 {
+		return 0, 0, fmt.Errorf("page must not be negative")
+	}
+	if pageSize < 1 || pageSize > maxQueryPageSize {
+		return 0, 0, fmt.Errorf("pageSize must be between 1 and %d", maxQueryPageSize)
+	}
+	if int64(page) > maxQueryLimit/int64(pageSize) {
+		return 0, 0, fmt.Errorf("page is outside the %d-document result window", maxQueryLimit)
+	}
+	skip = int64(page) * int64(pageSize)
+	if skip >= totalLimit {
+		return skip, 0, nil
+	}
+	remaining := totalLimit - skip
+	fetchLimit = int64(pageSize) + 1
+	if fetchLimit > remaining {
+		fetchLimit = remaining
+	}
+	return skip, fetchLimit, nil
 }
 
 func stageKey(stage bson.M) string {
@@ -894,6 +920,14 @@ func handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.PageSize == 0 {
+		req.PageSize = defaultQueryPageSize
+	}
+	skip, fetchLimit, err := queryPageWindow(req.Page, req.PageSize, query.limit)
+	if err != nil {
+		apiError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
@@ -911,35 +945,54 @@ func handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 	collection := client.Database(req.DB).Collection(req.Collection)
 	started := time.Now()
 	var cursor *mongo.Cursor
+	documents := make([]json.RawMessage, 0)
 	switch query.mode {
 	case "find":
-		options := options.Find().
-			SetLimit(query.limit).
-			SetMaxTime(25 * time.Second)
-		if len(query.projection) > 0 {
-			options.SetProjection(query.projection)
+		if fetchLimit > 0 {
+			options := options.Find().
+				SetSkip(skip).
+				SetLimit(fetchLimit).
+				SetMaxTime(25 * time.Second)
+			if len(query.projection) > 0 {
+				options.SetProjection(query.projection)
+			}
+			if len(query.sort) > 0 {
+				options.SetSort(query.sort)
+			}
+			cursor, err = collection.Find(ctx, query.filter, options)
 		}
-		if len(query.sort) > 0 {
-			options.SetSort(query.sort)
-		}
-		cursor, err = collection.Find(ctx, query.filter, options)
 	case "aggregate":
-		cursor, err = collection.Aggregate(ctx, query.pipeline, options.Aggregate().SetMaxTime(25*time.Second))
+		if fetchLimit > 0 {
+			pipeline := append(mongo.Pipeline(nil), query.pipeline...)
+			if skip > 0 {
+				pipeline = append(pipeline, bson.D{{Key: "$skip", Value: skip}})
+			}
+			pipeline = append(pipeline, bson.D{{Key: "$limit", Value: fetchLimit}})
+			cursor, err = collection.Aggregate(ctx, pipeline, options.Aggregate().SetMaxTime(25*time.Second))
+		}
 	}
 	if err != nil {
 		apiError(w, http.StatusInternalServerError, query.mode+" query failed: "+err.Error())
 		return
 	}
-	defer cursor.Close(ctx)
-
-	documents, err := collectExtJSONDocuments(ctx, cursor)
-	if err != nil {
-		apiError(w, http.StatusInternalServerError, "read query results: "+err.Error())
-		return
+	if cursor != nil {
+		defer cursor.Close(ctx)
+		documents, err = collectExtJSONDocuments(ctx, cursor)
+		if err != nil {
+			apiError(w, http.StatusInternalServerError, "read query results: "+err.Error())
+			return
+		}
+	}
+	hasMore := len(documents) > req.PageSize
+	if hasMore {
+		documents = documents[:req.PageSize]
 	}
 	writeJSON(w, map[string]any{
 		"documents":  documents,
 		"durationMs": time.Since(started).Milliseconds(),
+		"page":       req.Page,
+		"pageSize":   req.PageSize,
+		"hasMore":    hasMore,
 	})
 }
 

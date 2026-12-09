@@ -6,7 +6,9 @@ A generic plugin for [OpenEverest](https://github.com/openeverest/openeverest) t
 - Discover available OpenEverest-managed MongoDB instances from the sidebar
 - Browse databases and collections in the cluster
 - Write and run `find` queries and aggregation pipelines with MongoDB Extended JSON
+- Edit queries with syntax highlighting, inline diagnostics, and MongoDB operator completion
 - Reuse recent queries and start from built-in examples
+- Page through bounded results, choose visible columns, export the current page, and copy queries as `mongosh`
 - View results as a table or raw JSON
 - See query duration and copy results without exposing database credentials
 
