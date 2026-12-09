@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { autocompletion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete';
 import { json, jsonParseLinter } from '@codemirror/lang-json';
 import { linter, type Diagnostic } from '@codemirror/lint';
-import { EditorState } from '@codemirror/state';
+import { EditorState, Prec } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { basicSetup } from 'codemirror';
 import { Box, Typography, useTheme } from '@mui/material';
@@ -78,15 +78,17 @@ export const QueryEditor = ({ label, mode, value, onChange, onRun }: QueryEditor
         linter((view) => jsonParseLinter()(view).concat(workbenchDiagnostics(mode, view)), {
           delay: 250,
         }),
-        keymap.of([
-          {
-            key: 'Mod-Enter',
-            run: () => {
-              onRunRef.current();
-              return true;
+        Prec.highest(
+          keymap.of([
+            {
+              key: 'Mod-Enter',
+              run: () => {
+                onRunRef.current();
+                return true;
+              },
             },
-          },
-        ]),
+          ])
+        ),
         placeholder(mode === 'find' ? '{\n  "filter": {}\n}' : '[\n  { "$match": {} }\n]'),
         EditorView.contentAttributes.of({
           'aria-label': label,
