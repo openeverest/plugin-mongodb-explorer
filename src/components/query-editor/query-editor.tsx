@@ -132,7 +132,7 @@ export const QueryEditor = ({ label, mode, compact = false, value, onChange, onR
               paddingLeft: '12px',
             },
             '.cm-scroller': {
-              minHeight: compact ? '72px' : '180px',
+              minHeight: compact ? '72px' : '96px',
               maxHeight: compact ? '150px' : '360px',
               lineHeight: 1.55,
               fontFamily: 'monospace',
@@ -193,7 +193,7 @@ export const QueryEditor = ({ label, mode, compact = false, value, onChange, onR
         ref={container}
         sx={{
           overflow: 'hidden',
-          '& .cm-editor': { minHeight: compact ? 72 : 180 },
+          '& .cm-editor': { minHeight: compact ? 72 : 96 },
           '& .cm-content': MONOSPACE_SX,
           '& .cm-gutters': { ...MONOSPACE_SX, display: 'none' },
         }}
