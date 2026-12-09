@@ -156,6 +156,8 @@ export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialC
     const validationError = validateQuerySource(mode, query);
     if (validationError) {
       setError(validationError);
+      setResults(null);
+      setDurationMs(null);
       return;
     }
 
