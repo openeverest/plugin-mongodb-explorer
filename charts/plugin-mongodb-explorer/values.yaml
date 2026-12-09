@@ -15,7 +15,7 @@ service:
 
 plugin:
   displayName: "MongoDB Explorer"
-  description: "Browse databases and collections and run queries against MongoDB (PSMDB) clusters."
+  description: "Explore MongoDB data and run read-only find and aggregation queries against PSMDB clusters."
   vendor: "OpenEverest"
   enabled: true
   bundlePath: "/main.js"
