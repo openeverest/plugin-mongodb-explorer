@@ -713,9 +713,11 @@ type WorkbenchQueryRequest struct {
 
 type parsedWorkbenchQuery struct {
 	mode       string
+	collection string
 	filter     bson.M
 	projection bson.M
 	sort       bson.M
+	baseSkip   int64
 	limit      int64
 	pipeline   mongo.Pipeline
 }
@@ -751,6 +753,8 @@ func bsonInteger(value any, field string) (int64, error) {
 
 func parseWorkbenchQuery(mode, source string) (*parsedWorkbenchQuery, error) {
 	switch mode {
+	case "mql":
+		return parseMQLCommand(source)
 	case "find":
 		var command bson.M
 		if err := bson.UnmarshalExtJSON([]byte(source), false, &command); err != nil {
@@ -920,6 +924,14 @@ func handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if query.collection != "" && query.collection != req.Collection {
+		apiError(
+			w,
+			http.StatusBadRequest,
+			fmt.Sprintf("command targets collection %q, but %q is selected", query.collection, req.Collection),
+		)
+		return
+	}
 	if req.PageSize == 0 {
 		req.PageSize = defaultQueryPageSize
 	}
@@ -950,7 +962,7 @@ func handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 	case "find":
 		if fetchLimit > 0 {
 			options := options.Find().
-				SetSkip(skip).
+				SetSkip(query.baseSkip + skip).
 				SetLimit(fetchLimit).
 				SetMaxTime(25 * time.Second)
 			if len(query.projection) > 0 {
