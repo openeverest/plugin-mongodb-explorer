@@ -3,8 +3,10 @@ import {
   Alert,
   Box,
   Button,
+  ButtonBase,
   Checkbox,
   Chip,
+  Collapse,
   Divider,
   IconButton,
   ListItemIcon,
@@ -23,10 +25,13 @@ import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined';
 import DataObjectOutlinedIcon from '@mui/icons-material/DataObjectOutlined';
 import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined';
 import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
+import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import KeyboardArrowLeftOutlinedIcon from '@mui/icons-material/KeyboardArrowLeftOutlined';
 import KeyboardArrowRightOutlinedIcon from '@mui/icons-material/KeyboardArrowRightOutlined';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import RestartAltOutlinedIcon from '@mui/icons-material/RestartAltOutlined';
 import StopOutlinedIcon from '@mui/icons-material/StopOutlined';
+import StorageOutlinedIcon from '@mui/icons-material/StorageOutlined';
 import TerminalOutlinedIcon from '@mui/icons-material/TerminalOutlined';
 import ViewColumnOutlinedIcon from '@mui/icons-material/ViewColumnOutlined';
 import { runWorkbenchQuery } from 'api/explorer';
@@ -38,7 +43,12 @@ import type {
 import { errorText } from 'utils/error-message';
 import { CODE_BLOCK_SX, MONOSPACE_SX } from 'components/surface.constants';
 import { QueryEditor } from 'components/query-editor/query-editor';
-import { formatQuerySource, validateQuerySource } from 'components/query-editor/query-editor.utils';
+import {
+  browseQueryFields,
+  buildBrowseQuery,
+  formatQuerySource,
+  validateQuerySource,
+} from 'components/query-editor/query-editor.utils';
 import { Messages } from './query-panel.messages';
 import { CellDetailDialog, type CellDetail } from './cell-detail-dialog/cell-detail-dialog';
 import {
@@ -50,63 +60,11 @@ import {
 import { ResultsTable } from './results-table/results-table';
 
 type ViewMode = 'table' | 'json';
+type AuthoringMode = 'browse' | 'mql';
 
-const DEFAULT_QUERIES: Record<WorkbenchQueryMode, string> = {
-  find: JSON.stringify(
-    {
-      filter: {},
-      projection: {},
-      sort: { _id: -1 },
-    },
-    null,
-    2
-  ),
-  aggregate: JSON.stringify(
-    [
-      { $match: {} },
-      { $sort: { _id: -1 } },
-    ],
-    null,
-    2
-  ),
-};
-const EXAMPLES: Array<{
-  label: string;
-  mode: WorkbenchQueryMode;
-  query: string;
-}> = [
-  {
-    label: Messages.latestDocuments,
-    mode: 'find',
-    query: DEFAULT_QUERIES.find,
-  },
-  {
-    label: Messages.objectIdLookup,
-    mode: 'find',
-    query: JSON.stringify(
-      {
-        filter: { _id: { $oid: '507f1f77bcf86cd799439011' } },
-        limit: 1,
-      },
-      null,
-      2
-    ),
-  },
-  {
-    label: Messages.groupByField,
-    mode: 'aggregate',
-    query: JSON.stringify(
-      [
-        { $group: { _id: '$status', count: { $sum: 1 } } },
-        { $sort: { count: -1 } },
-      ],
-      null,
-      2
-    ),
-  },
-];
 const MAX_HISTORY = 12;
 const PAGE_SIZES = [10, 20, 50, 100];
+const DEFAULT_MQL = 'find({})\n  .sort({ _id: -1 })\n  .limit(20)';
 const MONOSPACE_INPUT = { input: { sx: { ...MONOSPACE_SX, fontSize: '0.8125rem' } } };
 
 interface QueryPanelProps {
@@ -129,8 +87,13 @@ function downloadText(contents: string, filename: string, type: string) {
 export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialCollection }: QueryPanelProps) => {
   const [db, setDb] = useState(initialDb ?? '');
   const [collection, setCollection] = useState(initialCollection ?? '');
-  const [mode, setMode] = useState<WorkbenchQueryMode>('find');
-  const [queries, setQueries] = useState(DEFAULT_QUERIES);
+  const [authoringMode, setAuthoringMode] = useState<AuthoringMode>('browse');
+  const [filter, setFilter] = useState('{}');
+  const [projection, setProjection] = useState('');
+  const [sort, setSort] = useState('{ "_id": -1 }');
+  const [limit, setLimit] = useState('20');
+  const [mqlQuery, setMqlQuery] = useState(DEFAULT_MQL);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [results, setResults] = useState<MongoDocument[] | null>(null);
   const [durationMs, setDurationMs] = useState<number | null>(null);
   const [page, setPage] = useState(0);
@@ -183,8 +146,6 @@ export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialC
   }, [historyKey]);
   useEffect(() => () => abortController.current?.abort(), []);
 
-  const query = queries[mode];
-
   const clearResults = () => {
     setResults(null);
     setDurationMs(null);
@@ -198,9 +159,20 @@ export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialC
       return;
     }
 
-    const validationError = validateQuerySource(mode, query);
-    if (validationError) {
-      setError(validationError);
+    let mode: WorkbenchQueryMode;
+    let query: string;
+    try {
+      if (authoringMode === 'browse') {
+        mode = 'find';
+        query = buildBrowseQuery({ filter, projection, sort, limit });
+      } else {
+        mode = 'mql';
+        query = mqlQuery;
+        const validationError = validateQuerySource('mql', query);
+        if (validationError) throw new Error(validationError);
+      }
+    } catch (e: unknown) {
+      setError(errorText(e));
       clearResults();
       return;
     }
@@ -273,22 +245,37 @@ export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialC
 
   const handleRun = () => executeQuery(0, pageSize, true);
 
-  const updateQuery = (value: string) => {
-    setQueries((current) => ({ ...current, [mode]: value }));
+  const updateFilter = (value: string) => {
+    setFilter(value);
+    setError(null);
+    clearResults();
+  };
+
+  const updateMqlQuery = (value: string) => {
+    setMqlQuery(value);
     setError(null);
     clearResults();
   };
 
   const formatQuery = () => {
     try {
-      updateQuery(formatQuerySource(query));
+      updateFilter(formatQuerySource(filter));
     } catch {
-      setError(Messages.invalidQuery);
+      setError(Messages.invalidFilter);
     }
   };
 
   const resetQuery = () => {
-    updateQuery(DEFAULT_QUERIES[mode]);
+    if (authoringMode === 'browse') {
+      setFilter('{}');
+      setProjection('');
+      setSort('{ "_id": -1 }');
+      setLimit('20');
+    } else {
+      setMqlQuery(DEFAULT_MQL);
+    }
+    clearResults();
+    setError(null);
   };
 
   const resultRange = results?.length ? `${page * pageSize + 1}–${page * pageSize + results.length}` : '0';
@@ -299,30 +286,12 @@ export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialC
 
   return (
     <Stack spacing={2}>
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5 }}>
-        <TextField
-          label={Messages.database}
-          size="small"
-          value={db}
-          placeholder="mydb"
-          onChange={(e) => {
-            setDb(e.target.value);
-            clearResults();
-          }}
-          slotProps={MONOSPACE_INPUT}
-        />
-        <TextField
-          label={Messages.collection}
-          size="small"
-          value={collection}
-          placeholder="users"
-          onChange={(e) => {
-            setCollection(e.target.value);
-            clearResults();
-          }}
-          slotProps={MONOSPACE_INPUT}
-        />
-      </Box>
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+        <StorageOutlinedIcon fontSize="small" color="action" />
+        <Typography variant="body2" sx={MONOSPACE_SX} color={db && collection ? 'text.primary' : 'text.secondary'}>
+          {db && collection ? `${db}.${collection}` : Messages.selectCollection}
+        </Typography>
+      </Stack>
 
       <Box sx={{ border: 1, borderColor: 'divider', borderRadius: 1, overflow: 'hidden' }}>
         <Stack
@@ -333,16 +302,16 @@ export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialC
           <ToggleButtonGroup
             size="small"
             exclusive
-            value={mode}
-            onChange={(_, nextMode: WorkbenchQueryMode | null) => {
+            value={authoringMode}
+            onChange={(_, nextMode: AuthoringMode | null) => {
               if (nextMode) {
-                setMode(nextMode);
+                setAuthoringMode(nextMode);
                 clearResults();
               }
             }}
           >
-            <ToggleButton value="find">{Messages.find}</ToggleButton>
-            <ToggleButton value="aggregate">{Messages.aggregate}</ToggleButton>
+            <ToggleButton value="browse">{Messages.browse}</ToggleButton>
+            <ToggleButton value="mql">{Messages.mql}</ToggleButton>
           </ToggleButtonGroup>
           <Chip size="small" variant="outlined" label={Messages.readOnly} />
           <Divider orientation="vertical" flexItem sx={{ mx: 0.5 }} />
@@ -361,11 +330,13 @@ export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialC
             {Messages.recent}
           </Button>
           <Box sx={{ flex: 1 }} />
-          <Tooltip title={Messages.format}>
-            <IconButton size="small" onClick={formatQuery} aria-label={Messages.format}>
-              <DataObjectOutlinedIcon fontSize="small" />
-            </IconButton>
-          </Tooltip>
+          {authoringMode === 'browse' && (
+            <Tooltip title={Messages.format}>
+              <IconButton size="small" onClick={formatQuery} aria-label={Messages.format}>
+                <DataObjectOutlinedIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          )}
           <Tooltip title="Reset query">
             <IconButton size="small" onClick={resetQuery} aria-label="Reset query">
               <RestartAltOutlinedIcon fontSize="small" />
@@ -388,20 +359,86 @@ export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialC
             {loading ? Messages.cancel : Messages.run}
           </Button>
         </Stack>
-        <QueryEditor
-          label={mode === 'find' ? Messages.findEditor : Messages.aggregateEditor}
-          mode={mode}
-          value={query}
-          onChange={updateQuery}
-          onRun={handleRun}
-        />
+        {authoringMode === 'browse' ? (
+          <>
+            <QueryEditor
+              compact
+              label={Messages.filterEditor}
+              mode="filter"
+              value={filter}
+              onChange={updateFilter}
+              onRun={handleRun}
+            />
+            <ButtonBase
+              onClick={() => setOptionsOpen((open) => !open)}
+              sx={{ width: '100%', justifyContent: 'flex-start', gap: 0.5, px: 1.5, py: 0.75 }}
+              aria-expanded={optionsOpen}
+            >
+              {optionsOpen ? <ExpandMoreIcon fontSize="small" /> : <ChevronRightIcon fontSize="small" />}
+              <Typography variant="body2">{Messages.queryOptions}</Typography>
+            </ButtonBase>
+            <Collapse in={optionsOpen} unmountOnExit>
+              <Box
+                sx={{
+                  display: 'grid',
+                  gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr 96px' },
+                  gap: 1.5,
+                  px: 1.5,
+                  pb: 1.5,
+                }}
+              >
+                <TextField
+                  label={Messages.projection}
+                  size="small"
+                  value={projection}
+                  placeholder='{ "name": 1, "_id": 0 }'
+                  onChange={(e) => {
+                    setProjection(e.target.value);
+                    clearResults();
+                  }}
+                  slotProps={MONOSPACE_INPUT}
+                />
+                <TextField
+                  label={Messages.sort}
+                  size="small"
+                  value={sort}
+                  placeholder='{ "_id": -1 }'
+                  onChange={(e) => {
+                    setSort(e.target.value);
+                    clearResults();
+                  }}
+                  slotProps={MONOSPACE_INPUT}
+                />
+                <TextField
+                  label={Messages.limit}
+                  size="small"
+                  type="number"
+                  value={limit}
+                  onChange={(e) => {
+                    setLimit(e.target.value);
+                    clearResults();
+                  }}
+                  slotProps={{ htmlInput: { min: 1, max: 1000 } }}
+                />
+              </Box>
+            </Collapse>
+          </>
+        ) : (
+          <QueryEditor
+            label={Messages.mqlEditor}
+            mode="mql"
+            value={mqlQuery}
+            onChange={updateMqlQuery}
+            onRun={handleRun}
+          />
+        )}
         <Typography
           variant="caption"
           color="text.secondary"
           sx={{ display: 'block', px: 1.5, pb: 1 }}
         >
-          {mode === 'find' ? Messages.findHint : Messages.aggregateHint} Press Ctrl/Cmd+Enter to run; use
-          Ctrl+Space for MongoDB operator completion.
+          {authoringMode === 'browse' ? Messages.browseHint : Messages.mqlHint} Press Ctrl/Cmd+Enter to run;
+          Ctrl+Space opens completion.
         </Typography>
       </Box>
 
@@ -534,19 +571,47 @@ export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialC
       )}
 
       <Menu anchorEl={examplesAnchor} open={examplesAnchor !== null} onClose={() => setExamplesAnchor(null)}>
-        {EXAMPLES.map((example) => (
-          <MenuItem
-            key={example.label}
-            onClick={() => {
-              setMode(example.mode);
-              setQueries((current) => ({ ...current, [example.mode]: example.query }));
-              clearResults();
-              setExamplesAnchor(null);
-            }}
-          >
-            {example.label}
-          </MenuItem>
-        ))}
+        <MenuItem
+          onClick={() => {
+            setAuthoringMode('browse');
+            setFilter('{ "status": "active" }');
+            setProjection('');
+            setSort('{ "_id": -1 }');
+            setLimit('20');
+            clearResults();
+            setExamplesAnchor(null);
+          }}
+        >
+          {Messages.browseExample}
+        </MenuItem>
+        <MenuItem
+          onClick={() => {
+            const target = collection
+              ? `db.getCollection(${JSON.stringify(collection)})`
+              : '';
+            setAuthoringMode('mql');
+            setMqlQuery(`${target ? `${target}.` : ''}find({ status: "active" }).sort({ index: 1 }).limit(20)`);
+            clearResults();
+            setExamplesAnchor(null);
+          }}
+        >
+          {Messages.mqlFindExample}
+        </MenuItem>
+        <MenuItem
+          onClick={() => {
+            const target = collection
+              ? `db.getCollection(${JSON.stringify(collection)})`
+              : '';
+            setAuthoringMode('mql');
+            setMqlQuery(
+              `${target ? `${target}.` : ''}aggregate([\n  { $group: { _id: "$status", count: { $sum: 1 } } },\n  { $sort: { count: -1 } }\n])`
+            );
+            clearResults();
+            setExamplesAnchor(null);
+          }}
+        >
+          {Messages.mqlAggregateExample}
+        </MenuItem>
       </Menu>
       <Menu anchorEl={historyAnchor} open={historyAnchor !== null} onClose={() => setHistoryAnchor(null)}>
         {history.length === 0 ? (
@@ -558,8 +623,24 @@ export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialC
               onClick={() => {
                 setDb(entry.db);
                 setCollection(entry.collection);
-                setMode(entry.mode);
-                setQueries((current) => ({ ...current, [entry.mode]: entry.query }));
+                if (entry.mode === 'mql') {
+                  setAuthoringMode('mql');
+                  setMqlQuery(entry.query);
+                } else if (entry.mode === 'find') {
+                  try {
+                    const fields = browseQueryFields(entry.query);
+                    setAuthoringMode('browse');
+                    setFilter(fields.filter);
+                    setProjection(fields.projection);
+                    setSort(fields.sort);
+                    setLimit(fields.limit);
+                  } catch {
+                    setError(Messages.invalidHistoryQuery);
+                  }
+                } else {
+                  setAuthoringMode('mql');
+                  setMqlQuery(`aggregate(${entry.query})`);
+                }
                 clearResults();
                 setHistoryAnchor(null);
               }}

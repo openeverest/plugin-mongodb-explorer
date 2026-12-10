@@ -189,6 +189,10 @@ func TestHandleWorkbenchQueryValidatesBeforeConnecting(t *testing.T) {
 			name: "trailing JSON",
 			body: `{"cluster":"mongo","namespace":"db","db":"app","collection":"users","mode":"find","query":"{}"} {}`,
 		},
+		{
+			name: "MQL collection mismatch",
+			body: `{"cluster":"mongo","namespace":"db","db":"app","collection":"users","mode":"mql","query":"db.events.find({})"}`,
+		},
 	}
 
 	for _, test := range tests {

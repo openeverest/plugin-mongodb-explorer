@@ -51,5 +51,8 @@ export function mongoshSnippet(
   if (mode === 'find') {
     return `(() => {\n  const query = EJSON.parse(${ejson});\n  return db.getSiblingDB(${database}).getCollection(${targetCollection})\n    .find(query.filter ?? {}, query.projection)\n    .sort(query.sort ?? {})\n    .limit(query.limit ?? 20);\n})()`;
   }
+  if (mode === 'mql') {
+    return source.trim().replace(/;\s*$/, '');
+  }
   return `(() => {\n  const pipeline = EJSON.parse(${ejson});\n  return db.getSiblingDB(${database}).getCollection(${targetCollection})\n    .aggregate([...pipeline, { $limit: 20 }]);\n})()`;
 }

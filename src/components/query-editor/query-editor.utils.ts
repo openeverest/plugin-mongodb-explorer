@@ -1,5 +1,7 @@
 import type { WorkbenchQueryMode } from 'api/explorer.types';
 
+export type QueryEditorMode = WorkbenchQueryMode | 'filter';
+
 const FIND_OPERATORS = [
   '$eq',
   '$ne',
@@ -72,7 +74,32 @@ const EJSON_LITERALS = [
 
 const findFields = new Set(['filter', 'projection', 'sort', 'limit']);
 
-export function validateQuerySource(mode: WorkbenchQueryMode, source: string): string | null {
+export function validateQuerySource(mode: QueryEditorMode, source: string): string | null {
+  if (mode === 'mql') {
+    const command = source.trim();
+    if (!command) return 'Enter a MongoDB find or aggregate command.';
+    if (
+      !/^(?:db\s*\.\s*(?:[A-Za-z_$][\w$-]*|getCollection\s*\([^)]*\))\s*\.\s*)?(?:find|aggregate)\s*\(/.test(
+        command
+      )
+    ) {
+      return 'Start with find(...), aggregate(...), or db.collection.find(...)/aggregate(...).';
+    }
+    return null;
+  }
+  if (mode === 'filter') {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(source);
+    } catch {
+      return 'Filter is not valid JSON.';
+    }
+    if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') {
+      return 'Filter must be a JSON object.';
+    }
+    return null;
+  }
+
   let parsed: unknown;
   try {
     parsed = JSON.parse(source);
@@ -140,10 +167,61 @@ export function formatQuerySource(source: string): string {
   return JSON.stringify(JSON.parse(source), null, 2);
 }
 
-export function mongoOperatorCompletions(mode: WorkbenchQueryMode, prefix: string): string[] {
-  const operators = mode === 'find' ? FIND_OPERATORS : AGGREGATE_OPERATORS;
+export function mongoOperatorCompletions(mode: QueryEditorMode, prefix: string): string[] {
+  const operators =
+    mode === 'find' || mode === 'filter'
+      ? FIND_OPERATORS
+      : mode === 'aggregate'
+        ? AGGREGATE_OPERATORS
+        : [...FIND_OPERATORS, ...AGGREGATE_OPERATORS, 'db', 'find', 'aggregate', 'getCollection', 'toArray'];
   const normalized = prefix.toLowerCase();
   return [...operators, ...EJSON_LITERALS].filter((operator) =>
     operator.toLowerCase().startsWith(normalized)
   );
+}
+
+export interface BrowseQueryFields {
+  filter: string;
+  projection: string;
+  sort: string;
+  limit: string;
+}
+
+export function buildBrowseQuery(fields: BrowseQueryFields): string {
+  const filterError = validateQuerySource('filter', fields.filter);
+  if (filterError) throw new Error(filterError);
+
+  const command: Record<string, unknown> = { filter: JSON.parse(fields.filter) };
+  for (const [name, source] of [
+    ['projection', fields.projection],
+    ['sort', fields.sort],
+  ] as const) {
+    if (!source.trim()) continue;
+    let value: unknown;
+    try {
+      value = JSON.parse(source);
+    } catch {
+      throw new Error(`${name} is not valid JSON.`);
+    }
+    if (!value || Array.isArray(value) || typeof value !== 'object') {
+      throw new Error(`${name} must be a JSON object.`);
+    }
+    command[name] = value;
+  }
+  const limit = Number(fields.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+    throw new Error('Limit must be an integer between 1 and 1,000.');
+  }
+  command.limit = limit;
+  return JSON.stringify(command);
+}
+
+export function browseQueryFields(source: string): BrowseQueryFields {
+  const command = JSON.parse(source) as Record<string, unknown>;
+  return {
+    filter: JSON.stringify(command.filter ?? {}, null, 2),
+    projection: command.projection ? JSON.stringify(command.projection, null, 2) : '',
+    sort: command.sort ? JSON.stringify(command.sort, null, 2) : '',
+    limit: String(command.limit ?? 20),
+  };
 }

@@ -52,7 +52,7 @@ export interface ClusterOverview {
 
 export type MongoDocument = Record<string, unknown>;
 
-export type WorkbenchQueryMode = 'find' | 'aggregate';
+export type WorkbenchQueryMode = 'find' | 'aggregate' | 'mql';
 
 export interface WorkbenchQueryResult {
   documents: MongoDocument[];

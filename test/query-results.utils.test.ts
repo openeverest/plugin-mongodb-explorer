@@ -51,4 +51,9 @@ describe('mongosh snippet generation', () => {
     const snippet = mongoshSnippet('workbench', 'events', 'aggregate', '[{"$match":{}}]');
     assert.match(snippet, /aggregate\(\[\.\.\.pipeline, \{ \$limit: 20 \}\]\)/);
   });
+
+  it('copies MQL commands directly', () => {
+    const command = 'db.events.find({ status: "active" }).limit(5)';
+    assert.equal(mongoshSnippet('workbench', 'events', 'mql', command), command);
+  });
 });

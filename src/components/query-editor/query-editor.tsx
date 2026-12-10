@@ -1,25 +1,30 @@
 import { useEffect, useRef } from 'react';
 import { autocompletion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete';
 import { json, jsonParseLinter } from '@codemirror/lang-json';
+import { javascript } from '@codemirror/lang-javascript';
 import { linter, type Diagnostic } from '@codemirror/lint';
 import { EditorState, Prec } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { basicSetup } from 'codemirror';
 import { Box, Typography, useTheme } from '@mui/material';
-import type { WorkbenchQueryMode } from 'api/explorer.types';
 import { MONOSPACE_SX } from 'components/surface.constants';
-import { mongoOperatorCompletions, validateQuerySource } from './query-editor.utils';
+import {
+  type QueryEditorMode,
+  mongoOperatorCompletions,
+  validateQuerySource,
+} from './query-editor.utils';
 
 interface QueryEditorProps {
   label: string;
-  mode: WorkbenchQueryMode;
+  mode: QueryEditorMode;
+  compact?: boolean;
   value: string;
   onChange: (value: string) => void;
   onRun: () => void;
 }
 
 const completionSource =
-  (mode: WorkbenchQueryMode) =>
+  (mode: QueryEditorMode) =>
   (context: CompletionContext): CompletionResult | null => {
     const word = context.matchBefore(/\$[A-Za-z]*/);
     if (!word && !context.explicit) return null;
@@ -36,7 +41,7 @@ const completionSource =
         };
   };
 
-function workbenchDiagnostics(mode: WorkbenchQueryMode, view: EditorView): Diagnostic[] {
+function workbenchDiagnostics(mode: QueryEditorMode, view: EditorView): Diagnostic[] {
   const source = view.state.doc.toString();
   const message = validateQuerySource(mode, source);
   if (!message || message === 'Query is not valid JSON.') return [];
@@ -50,7 +55,7 @@ function workbenchDiagnostics(mode: WorkbenchQueryMode, view: EditorView): Diagn
   ];
 }
 
-export const QueryEditor = ({ label, mode, value, onChange, onRun }: QueryEditorProps) => {
+export const QueryEditor = ({ label, mode, compact = false, value, onChange, onRun }: QueryEditorProps) => {
   const theme = useTheme();
   const container = useRef<HTMLDivElement | null>(null);
   const editor = useRef<EditorView | null>(null);
@@ -69,15 +74,19 @@ export const QueryEditor = ({ label, mode, value, onChange, onRun }: QueryEditor
       doc: valueRef.current,
       extensions: [
         basicSetup,
-        json(),
+        mode === 'mql' ? javascript() : json(),
         EditorView.lineWrapping,
         autocompletion({
           activateOnTyping: true,
           override: [completionSource(mode)],
         }),
-        linter((view) => jsonParseLinter()(view).concat(workbenchDiagnostics(mode, view)), {
+        linter(
+          (view) =>
+            (mode === 'mql' ? [] : jsonParseLinter()(view)).concat(workbenchDiagnostics(mode, view)),
+          {
           delay: 250,
-        }),
+          }
+        ),
         Prec.highest(
           keymap.of([
             {
@@ -89,7 +98,15 @@ export const QueryEditor = ({ label, mode, value, onChange, onRun }: QueryEditor
             },
           ])
         ),
-        placeholder(mode === 'find' ? '{\n  "filter": {}\n}' : '[\n  { "$match": {} }\n]'),
+        placeholder(
+          mode === 'mql'
+            ? 'db.collection.find({ status: "active" })'
+            : mode === 'filter'
+              ? '{ }'
+              : mode === 'find'
+                ? '{ "filter": {} }'
+                : '[{ "$match": {} }]'
+        ),
         EditorView.contentAttributes.of({
           'aria-label': label,
           'aria-multiline': 'true',
@@ -115,16 +132,13 @@ export const QueryEditor = ({ label, mode, value, onChange, onRun }: QueryEditor
               paddingLeft: '12px',
             },
             '.cm-scroller': {
-              minHeight: '230px',
-              maxHeight: '420px',
+              minHeight: compact ? '72px' : '96px',
+              maxHeight: compact ? '150px' : '360px',
               lineHeight: 1.55,
               fontFamily: 'monospace',
             },
             '.cm-gutters': {
-              borderRight: `1px solid ${theme.palette.divider}`,
-              backgroundColor:
-                theme.palette.mode === 'dark' ? theme.palette.grey[900] : theme.palette.grey[50],
-              color: theme.palette.text.disabled,
+              display: 'none',
             },
             '.cm-activeLine, .cm-activeLineGutter': {
               backgroundColor: theme.palette.action.hover,
@@ -154,7 +168,7 @@ export const QueryEditor = ({ label, mode, value, onChange, onRun }: QueryEditor
       view.destroy();
       editor.current = null;
     };
-  }, [label, mode, theme]);
+  }, [compact, label, mode, theme]);
 
   useEffect(() => {
     const view = editor.current;
@@ -179,9 +193,9 @@ export const QueryEditor = ({ label, mode, value, onChange, onRun }: QueryEditor
         ref={container}
         sx={{
           overflow: 'hidden',
-          '& .cm-editor': { minHeight: 230 },
+          '& .cm-editor': { minHeight: compact ? 72 : 96 },
           '& .cm-content': MONOSPACE_SX,
-          '& .cm-gutters': MONOSPACE_SX,
+          '& .cm-gutters': { ...MONOSPACE_SX, display: 'none' },
         }}
       />
     </Box>
