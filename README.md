@@ -189,7 +189,7 @@ Integers beyond 2^53 are returned as `{"$numberLong": "…"}`, because JavaScrip
 
 Find mode accepts an object with `filter`, `projection`, `sort`, and `limit`
 fields. Aggregate mode accepts a pipeline array. Requests are capped at 1,000
-documents and 25 seconds; `$out` and `$merge` are rejected so the workbench
+documents and 25 seconds, and a page to 8 MB of documents; `$out` and `$merge` are rejected so the workbench
 remains read-only.
 
 The existing `POST /api/query` endpoint remains available for compatibility.

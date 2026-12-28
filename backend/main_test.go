@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -294,9 +295,12 @@ func TestHandleWorkbenchQueryRequiresAuth(t *testing.T) {
 }
 
 func TestDiscoverMongoInstances(t *testing.T) {
+	var mu sync.Mutex
 	var authorizationHeaders []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		authorizationHeaders = append(authorizationHeaders, r.Header.Get("Authorization"))
+		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 
 		switch {
@@ -319,7 +323,7 @@ func TestDiscoverMongoInstances(t *testing.T) {
 	defer server.Close()
 	t.Setenv("EVEREST_API_URL", server.URL)
 
-	instances, err := discoverMongoInstances(t.Context(), "jwt-token")
+	instances, _, err := discoverMongoInstances(t.Context(), "jwt-token")
 	if err != nil {
 		t.Fatalf("discoverMongoInstances() error = %v", err)
 	}
@@ -388,8 +392,8 @@ func TestHandleListInstancesUpstreamError(t *testing.T) {
 	request.Header.Set("X-Everest-User", "jwt-token")
 	recorder := httptest.NewRecorder()
 	newMux().ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusBadGateway {
-		t.Fatalf("upstream error status = %d, want %d", recorder.Code, http.StatusBadGateway)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("upstream error status = %d, want %d", recorder.Code, http.StatusForbidden)
 	}
 	if strings.Contains(recorder.Body.String(), "jwt-token") {
 		t.Fatal("error response must not expose the JWT")
