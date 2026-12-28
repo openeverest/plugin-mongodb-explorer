@@ -52,6 +52,7 @@ import {
 import { Messages } from './query-panel.messages';
 import { CellDetailDialog, type CellDetail } from './cell-detail-dialog/cell-detail-dialog';
 import {
+  allColumns,
   mongoshSnippet,
   resultColumns,
   serializeResultsCsv,
@@ -705,9 +706,8 @@ export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialC
         </MenuItem>
         <MenuItem
           onClick={() => {
-            const columns = resultColumns(results ?? []);
             downloadText(
-              serializeResultsCsv(results ?? [], columns),
+              serializeResultsCsv(results ?? [], allColumns(results ?? [])),
               `${exportFilename}.csv`,
               'text/csv;charset=utf-8'
             );

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  allColumns,
   mongoshSnippet,
   resultColumns,
   serializeResultsCsv,
@@ -29,6 +30,16 @@ describe('query result exports', () => {
     assert.match(serializeResultsCsv([{ value: '=HYPERLINK("bad")' }], ['value']), /"'=HYPERLINK/);
   });
 
+  it('keeps negative numbers numeric in CSV output', () => {
+    assert.match(serializeResultsCsv([{ value: -5 }], ['value']), /\n"-5"$/);
+  });
+
+  it('exports columns the table does not show', () => {
+    const wide = [Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`c${i}`, i]))];
+    assert.equal(resultColumns(wide).length, 20);
+    assert.equal(allColumns(wide).length, 25);
+  });
+
   it('derives stable visible columns from the returned documents', () => {
     assert.deepEqual(resultColumns(documents), ['name', 'tags', 'active', 'note']);
   });
@@ -52,8 +63,14 @@ describe('mongosh snippet generation', () => {
     assert.match(snippet, /aggregate\(\[\.\.\.pipeline, \{ \$limit: 20 \}\]\)/);
   });
 
-  it('copies MQL commands directly', () => {
-    const command = 'db.events.find({ status: "active" }).limit(5)';
-    assert.equal(mongoshSnippet('workbench', 'events', 'mql', command), command);
+  it('names the database and collection in copied MQL commands', () => {
+    assert.equal(
+      mongoshSnippet('shop', 'events', 'mql', 'db.events.find({}).limit(5);'),
+      'db.getSiblingDB("shop").events.find({}).limit(5)'
+    );
+    assert.equal(
+      mongoshSnippet('shop', 'odd.name', 'mql', 'find({})'),
+      'db.getSiblingDB("shop").getCollection("odd.name").find({})'
+    );
   });
 });

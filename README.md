@@ -185,6 +185,8 @@ API and connection endpoint.
 Queries are decoded as MongoDB Extended JSON in the backend, so values such as
 `ObjectId` and `Date` keep their BSON types.
 
+Integers beyond 2^53 are returned as `{"$numberLong": "…"}`, because JavaScript would round them.
+
 Find mode accepts an object with `filter`, `projection`, `sort`, and `limit`
 fields. Aggregate mode accepts a pipeline array. Requests are capped at 1,000
 documents and 25 seconds; `$out` and `$merge` are rejected so the workbench

@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -714,23 +715,44 @@ type WorkbenchQueryRequest struct {
 type parsedWorkbenchQuery struct {
 	mode       string
 	collection string
-	filter     bson.M
-	projection bson.M
-	sort       bson.M
+	filter     bson.D
+	projection bson.D
+	sort       bson.D
 	baseSkip   int64
 	limit      int64
 	pipeline   mongo.Pipeline
 }
 
-func bsonDocument(value any, field string) (bson.M, error) {
-	switch document := value.(type) {
-	case bson.M:
+// bsonDocument keeps the order of the fields: sort keys and embedded documents
+// mean something else in a different order.
+func bsonDocument(value any, field string) (bson.D, error) {
+	if document, ok := value.(bson.D); ok {
 		return document, nil
-	case bson.D:
-		return document.Map(), nil
-	default:
-		return nil, fmt.Errorf("%s must be an object", field)
 	}
+	return nil, fmt.Errorf("%s must be an object", field)
+}
+
+// parsePipeline checks that the stages only read. Stages aren't limited in
+// size: the page added after them bounds what is returned.
+func parsePipeline(stages bson.A) (mongo.Pipeline, error) {
+	if len(stages) > maxWorkbenchPipelineSize {
+		return nil, fmt.Errorf("aggregation pipeline cannot exceed %d stages", maxWorkbenchPipelineSize)
+	}
+	pipeline := make(mongo.Pipeline, 0, len(stages)+2)
+	for index, value := range stages {
+		stage, err := bsonDocument(value, fmt.Sprintf("pipeline stage %d", index+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(stage) != 1 {
+			return nil, fmt.Errorf("pipeline stage %d must contain exactly one operator", index+1)
+		}
+		if operator := stage[0].Key; operator == "$out" || operator == "$merge" {
+			return nil, fmt.Errorf("pipeline stage %s is disabled in the read-only workbench", operator)
+		}
+		pipeline = append(pipeline, stage)
+	}
+	return pipeline, nil
 }
 
 func bsonInteger(value any, field string) (int64, error) {
@@ -756,46 +778,32 @@ func parseWorkbenchQuery(mode, source string) (*parsedWorkbenchQuery, error) {
 	case "mql":
 		return parseMQLCommand(source)
 	case "find":
-		var command bson.M
+		var command bson.D
 		if err := bson.UnmarshalExtJSON([]byte(source), false, &command); err != nil {
 			return nil, fmt.Errorf("invalid Extended JSON query: %w", err)
 		}
 
-		for key := range command {
-			switch key {
-			case "filter", "projection", "sort", "limit":
-			default:
-				return nil, fmt.Errorf("find query contains unsupported field %q", key)
-			}
-		}
-
-		parsed := &parsedWorkbenchQuery{
-			mode:   mode,
-			filter: bson.M{},
-			limit:  maxQueryLimit,
-		}
-		for field, destination := range map[string]*bson.M{
-			"filter":     &parsed.filter,
-			"projection": &parsed.projection,
-			"sort":       &parsed.sort,
-		} {
-			if value, ok := command[field]; ok {
-				document, err := bsonDocument(value, field)
-				if err != nil {
-					return nil, err
+		parsed := &parsedWorkbenchQuery{mode: mode, filter: bson.D{}, limit: maxQueryLimit}
+		for _, field := range command {
+			var err error
+			switch field.Key {
+			case "filter":
+				parsed.filter, err = bsonDocument(field.Value, field.Key)
+			case "projection":
+				parsed.projection, err = bsonDocument(field.Value, field.Key)
+			case "sort":
+				parsed.sort, err = bsonDocument(field.Value, field.Key)
+			case "limit":
+				parsed.limit, err = bsonInteger(field.Value, field.Key)
+				if err == nil && (parsed.limit < 1 || parsed.limit > maxQueryLimit) {
+					err = fmt.Errorf("limit must be between 1 and %d", maxQueryLimit)
 				}
-				*destination = document
+			default:
+				err = fmt.Errorf("find query contains unsupported field %q", field.Key)
 			}
-		}
-		if value, ok := command["limit"]; ok {
-			limit, err := bsonInteger(value, "limit")
 			if err != nil {
 				return nil, err
 			}
-			if limit < 1 || limit > maxQueryLimit {
-				return nil, fmt.Errorf("limit must be between 1 and %d", maxQueryLimit)
-			}
-			parsed.limit = limit
 		}
 		return parsed, nil
 
@@ -807,39 +815,11 @@ func parseWorkbenchQuery(mode, source string) (*parsedWorkbenchQuery, error) {
 		if len(stages) == 0 {
 			return nil, fmt.Errorf("aggregation pipeline must contain at least one stage")
 		}
-		if len(stages) > maxWorkbenchPipelineSize {
-			return nil, fmt.Errorf("aggregation pipeline cannot exceed %d stages", maxWorkbenchPipelineSize)
+		pipeline, err := parsePipeline(stages)
+		if err != nil {
+			return nil, err
 		}
-
-		pipeline := make(mongo.Pipeline, 0, len(stages)+2)
-		totalLimit := maxQueryLimit
-		for index, value := range stages {
-			stage, err := bsonDocument(value, fmt.Sprintf("pipeline stage %d", index+1))
-			if err != nil {
-				return nil, err
-			}
-			if len(stage) != 1 {
-				return nil, fmt.Errorf("pipeline stage %d must contain exactly one operator", index+1)
-			}
-			if _, exists := stage["$out"]; exists {
-				return nil, fmt.Errorf("pipeline stage $out is disabled in the read-only workbench")
-			}
-			if _, exists := stage["$merge"]; exists {
-				return nil, fmt.Errorf("pipeline stage $merge is disabled in the read-only workbench")
-			}
-			if value, exists := stage["$limit"]; exists {
-				limit, err := bsonInteger(value, "$limit")
-				if err != nil {
-					return nil, err
-				}
-				if limit < 1 || limit > maxQueryLimit {
-					return nil, fmt.Errorf("$limit must be between 1 and %d", maxQueryLimit)
-				}
-				totalLimit = min(totalLimit, limit)
-			}
-			pipeline = append(pipeline, bson.D{{Key: stageKey(stage), Value: stage[stageKey(stage)]}})
-		}
-		return &parsedWorkbenchQuery{mode: mode, pipeline: pipeline, limit: totalLimit}, nil
+		return &parsedWorkbenchQuery{mode: mode, pipeline: pipeline, limit: maxQueryLimit}, nil
 
 	default:
 		return nil, fmt.Errorf("mode must be %q or %q", "find", "aggregate")
@@ -868,17 +848,37 @@ func queryPageWindow(page, pageSize int, totalLimit int64) (skip, fetchLimit int
 	return skip, fetchLimit, nil
 }
 
-func stageKey(stage bson.M) string {
-	for key := range stage {
-		return key
+// JavaScript numbers are exact only up to 2^53.
+const maxSafeInteger = int64(1)<<53 - 1
+
+// exactIntegers writes integers the browser would round as $numberLong, which
+// carries them as text.
+func exactIntegers(value any) any {
+	switch value := value.(type) {
+	case int64:
+		if value > maxSafeInteger || value < -maxSafeInteger {
+			return bson.D{{Key: "$numberLong", Value: strconv.FormatInt(value, 10)}}
+		}
+	case bson.D:
+		for i := range value {
+			value[i].Value = exactIntegers(value[i].Value)
+		}
+	case bson.A:
+		for i := range value {
+			value[i] = exactIntegers(value[i])
+		}
 	}
-	return ""
+	return value
 }
 
 func collectExtJSONDocuments(ctx context.Context, cursor *mongo.Cursor) ([]json.RawMessage, error) {
 	documents := make([]json.RawMessage, 0)
 	for cursor.Next(ctx) {
-		encoded, err := bson.MarshalExtJSON(cursor.Current, false, false)
+		var document bson.D
+		if err := cursor.Decode(&document); err != nil {
+			return nil, fmt.Errorf("decode document: %w", err)
+		}
+		encoded, err := bson.MarshalExtJSON(exactIntegers(document), false, false)
 		if err != nil {
 			return nil, fmt.Errorf("encode document as Extended JSON: %w", err)
 		}
