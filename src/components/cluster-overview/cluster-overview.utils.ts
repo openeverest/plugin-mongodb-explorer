@@ -35,8 +35,10 @@ function replicaSetsOf(overview: ClusterOverview): ReplicaSetSummary[] {
 const isReplicaSetHealthy = (rs: ReplicaSetSummary) =>
   rs.members.some((m) => isPrimary(m.stateStr)) && rs.members.every((m) => memberHealth(m) !== 'down');
 
-export function isHealthy(overview: ClusterOverview): boolean {
-  return replicaSetsOf(overview).every(isReplicaSetHealthy);
+// Undefined means the status couldn't be read, which isn't the same as healthy.
+export function isHealthy(overview: ClusterOverview): boolean | undefined {
+  const sets = replicaSetsOf(overview);
+  return sets.length > 0 ? sets.every(isReplicaSetHealthy) : undefined;
 }
 
 export function overviewSummary(overview: ClusterOverview): string {
@@ -46,7 +48,7 @@ export function overviewSummary(overview: ClusterOverview): string {
   }
 
   const rs = overview.replicaSet;
-  if (!rs) return overview.sharded ? Messages.sharded : Messages.standalone;
+  if (!rs) return overview.sharded ? Messages.sharded : Messages.noReplicaSet;
 
   const primary = rs.members.find((m) => isPrimary(m.stateStr));
   const maxLag = Math.max(0, ...rs.members.map((m) => m.lagSeconds ?? 0));

@@ -49,6 +49,7 @@ import {
   formatQuerySource,
   validateQuerySource,
 } from 'components/query-editor/query-editor.utils';
+import type { CollectionRef } from 'components/database-tree/database-tree';
 import { Messages } from './query-panel.messages';
 import { CellDetailDialog, type CellDetail } from './cell-detail-dialog/cell-detail-dialog';
 import {
@@ -72,8 +73,7 @@ interface QueryPanelProps {
   k8sCluster: string;
   cluster: string;
   namespace: string;
-  initialDb: string | null;
-  initialCollection: string | null;
+  selection: CollectionRef | null;
 }
 
 function downloadText(contents: string, filename: string, type: string) {
@@ -85,9 +85,9 @@ function downloadText(contents: string, filename: string, type: string) {
   URL.revokeObjectURL(url);
 }
 
-export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialCollection }: QueryPanelProps) => {
-  const [db, setDb] = useState(initialDb ?? '');
-  const [collection, setCollection] = useState(initialCollection ?? '');
+export const QueryPanel = ({ k8sCluster, cluster, namespace, selection }: QueryPanelProps) => {
+  const [db, setDb] = useState('');
+  const [collection, setCollection] = useState('');
   const [authoringMode, setAuthoringMode] = useState<AuthoringMode>('browse');
   const [filter, setFilter] = useState('{}');
   const [projection, setProjection] = useState('');
@@ -121,22 +121,23 @@ export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialC
   const abortController = useRef<AbortController | null>(null);
   const historyKey = `mongodb-explorer:query-history:${k8sCluster}/${namespace}/${cluster}`;
 
+  // Also cancels a running query: its results no longer match what is on screen.
+  const clearResults = () => {
+    abortController.current?.abort();
+    setLoading(false);
+    setResults(null);
+    setDurationMs(null);
+    setPage(0);
+    setHasMore(false);
+  };
+
   useEffect(() => {
-    if (initialDb) {
-      setDb(initialDb);
-      setResults(null);
-      setDurationMs(null);
-      setPage(0);
-    }
-  }, [initialDb]);
-  useEffect(() => {
-    if (initialCollection) {
-      setCollection(initialCollection);
-      setResults(null);
-      setDurationMs(null);
-      setPage(0);
-    }
-  }, [initialCollection]);
+    if (!selection) return;
+    setDb(selection.db);
+    setCollection(selection.collection);
+    setError(null);
+    clearResults();
+  }, [selection]);
   useEffect(() => {
     try {
       const stored = JSON.parse(localStorage.getItem(historyKey) ?? '[]');
@@ -146,13 +147,6 @@ export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialC
     }
   }, [historyKey]);
   useEffect(() => () => abortController.current?.abort(), []);
-
-  const clearResults = () => {
-    setResults(null);
-    setDurationMs(null);
-    setPage(0);
-    setHasMore(false);
-  };
 
   const executeQuery = (targetPage: number, targetPageSize: number, remember: boolean) => {
     if (!db.trim() || !collection.trim()) {
@@ -228,7 +222,11 @@ export const QueryPanel = ({ k8sCluster, cluster, namespace, initialDb, initialC
                   item.collection !== entry.collection
               ),
             ].slice(0, MAX_HISTORY);
-            localStorage.setItem(historyKey, JSON.stringify(next));
+            try {
+              localStorage.setItem(historyKey, JSON.stringify(next));
+            } catch {
+              // Storage is full or blocked: the history lasts until the page is closed.
+            }
             return next;
           });
         }
