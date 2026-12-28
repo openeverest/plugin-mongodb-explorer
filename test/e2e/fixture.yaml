@@ -1,0 +1,75 @@
+# Two instances of a stand-in provider: mydb is a MongoDB that only accepts TLS,
+# starting has no connection details yet.
+apiVersion: core.openeverest.io/v1alpha1
+kind: Provider
+metadata:
+  name: percona-server-mongodb
+spec:
+  componentTypes:
+    engine:
+      defaultVersion: "8.0"
+      versions: [{version: "8.0", image: "mongo:8.0"}]
+  components:
+    engine: {type: engine}
+  topologies:
+    standard:
+      components:
+        engine: {}
+---
+apiVersion: core.openeverest.io/v1alpha1
+kind: Instance
+metadata:
+  name: mydb
+spec:
+  providerRef: {name: percona-server-mongodb}
+  topology: {type: standard}
+  components:
+    engine: {version: "8.0", replicas: 1}
+---
+apiVersion: core.openeverest.io/v1alpha1
+kind: Instance
+metadata:
+  name: starting
+spec:
+  providerRef: {name: percona-server-mongodb}
+  topology: {type: standard}
+  components:
+    engine: {version: "8.0", replicas: 1}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mydb
+spec:
+  selector: {app: mydb}
+  ports: [{port: 27017}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: mydb-0
+  labels: {app: mydb}
+spec:
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: mongod
+      image: mongo:8.0
+      args:
+        - --tlsMode=requireTLS
+        - --tlsCertificateKeyFile=/tls/server.pem
+        - --tlsCAFile=/tls/ca.crt
+        - --tlsAllowConnectionsWithoutCertificates
+      env:
+        - name: MONGO_INITDB_ROOT_USERNAME
+          valueFrom: {secretKeyRef: {name: mydb-conn, key: username}}
+        - name: MONGO_INITDB_ROOT_PASSWORD
+          valueFrom: {secretKeyRef: {name: mydb-conn, key: password}}
+      # Not open while the image creates the user: that server is local only.
+      readinessProbe:
+        tcpSocket: {port: 27017}
+        periodSeconds: 2
+      volumeMounts:
+        - {name: tls, mountPath: /tls}
+  volumes:
+    - name: tls
+      secret: {secretName: mydb-tls}

@@ -88,7 +88,7 @@ Backend → GET /v1/clusters
           GET /v1/clusters/{cluster}/namespaces/{namespace}/instances
          ↓ (selected PSMDB instance)
 Backend → GET /v1/clusters/{cluster}/namespaces/{namespace}/instances/{name}/connection
-         ↓ (short-lived credentials)
+         ↓ (connection details)
 MongoDB → list databases / run query
          ↓
 Browser ← JSON results
@@ -139,6 +139,13 @@ npm run dev          # Vite dev server on http://localhost:3001
 Point the Everest dev environment to `http://localhost:3001/main.js` for
 hot-reload during development.
 
+### Cluster test
+
+`make test-e2e` installs OpenEverest and the plugin on the current `kubectl`
+context and checks access and queries against a MongoDB. It adds test users,
+turns on RBAC and creates a stand-in `percona-server-mongodb` provider, so only
+run it on a throwaway cluster.
+
 ## Build Docker Image
 
 The frontend must be pre-built before building the Docker image:
@@ -170,7 +177,7 @@ hierarchy and uses the forwarded user's JWT, so OpenEverest RBAC restrictions ar
 preserved.
 
 When the user selects an instance, the backend calls the OpenEverest connection
-endpoint to obtain short-lived credentials and uses them to query MongoDB:
+endpoint for the instance's credentials and uses them to query MongoDB:
 
 ```text
 GET /v1/clusters/{cluster}/namespaces/{namespace}/instances/{name}/connection
