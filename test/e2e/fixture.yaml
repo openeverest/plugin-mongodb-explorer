@@ -1,6 +1,6 @@
 # Two instances of a stand-in provider: mydb is a MongoDB that only accepts TLS,
 # starting has no connection details yet.
-apiVersion: core.openeverest.io/v1alpha1
+apiVersion: core.openeverest.io/v1
 kind: Provider
 metadata:
   name: percona-server-mongodb
@@ -16,7 +16,7 @@ spec:
       components:
         engine: {}
 ---
-apiVersion: core.openeverest.io/v1alpha1
+apiVersion: core.openeverest.io/v1
 kind: Instance
 metadata:
   name: mydb
@@ -26,7 +26,7 @@ spec:
   components:
     engine: {version: "8.0", replicas: 1}
 ---
-apiVersion: core.openeverest.io/v1alpha1
+apiVersion: core.openeverest.io/v1
 kind: Instance
 metadata:
   name: starting

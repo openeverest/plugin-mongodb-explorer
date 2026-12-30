@@ -174,17 +174,21 @@ jobs:
 
           ### Install with Helm
 
+          Install into the namespace OpenEverest runs in: \`openeverest-system\` on fresh installs, \`everest-system\` on installs migrated from v1.
+
           \`\`\`bash
           helm install mongo-explorer oci://${{ env.REGISTRY }}/${{ github.repository_owner }}/charts/plugin-mongodb-explorer \\
             --version ${VERSION} \\
-            -n everest-system
+            -n openeverest-system
           \`\`\`
 
           Or from the release tarball:
 
           \`\`\`bash
-          helm install mongo-explorer plugin-mongodb-explorer-${VERSION}.tgz -n everest-system
+          helm install mongo-explorer plugin-mongodb-explorer-${VERSION}.tgz -n openeverest-system
           \`\`\`
+
+          To install it elsewhere, also set \`--set openeverest.namespace=<namespace OpenEverest runs in>\`.
           EOF
 
       - name: Create GitHub release

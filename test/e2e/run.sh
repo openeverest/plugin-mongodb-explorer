@@ -8,8 +8,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-OPENEVEREST_VERSION=${OPENEVEREST_VERSION:-2.0.0-alpha.2}
-SYSTEM=everest-system
+OPENEVEREST_VERSION=${OPENEVEREST_VERSION:-2.0.0-rc.1}
+# From 2.0.0-rc.1 the core chart is published at oci://ghcr.io/openeverest/charts.
+OPENEVEREST_CHART=${OPENEVEREST_CHART:-oci://ghcr.io/openeverest/charts/openeverest}
+SYSTEM=openeverest-system
 NS=mongo-e2e
 PLUGIN=plugin-mongodb-explorer
 PORT=${PORT:-18081}
@@ -31,16 +33,14 @@ p, mongo-lister, instances, read, main/$NS/mydb
 p, mongo-outsider, plugins, use, main/$PLUGIN"
 
 if [ -z "${SKIP_INSTALL:-}" ]; then
-  helm upgrade --install everest openeverest --repo https://openeverest.github.io/helm-charts/ \
+  helm upgrade --install openeverest "$OPENEVEREST_CHART" \
     --version "$OPENEVEREST_VERSION" -n $SYSTEM --create-namespace --wait --timeout 10m \
-    --set telemetry=false --set upgrade.preflightChecks=false \
-    --set kube-state-metrics.enabled=false --set monitoring.replicaCount=0 \
-    --set createMonitoringResources=false --set plugins.hub.enabled=false
+    --set telemetry=false --set plugins.hub.enabled=false
   helm upgrade --install $PLUGIN charts/$PLUGIN -n $SYSTEM --wait --timeout 5m \
     --set image.tag="${IMAGE_TAG:-}"
 fi
 
-users=$(kubectl -n $SYSTEM get secret everest-accounts -o jsonpath='{.data.users\.yaml}' | base64 -d)
+users=$(kubectl -n $SYSTEM get secret openeverest-accounts -o jsonpath='{.data.users\.yaml}' | base64 -d)
 for user in "${USERS[@]}"; do
   if ! grep -q "^$user:" <<<"$users"; then
     users+=$'\n'"$user: {passwordHash: $PASSWORD, enabled: true, capabilities: [login]}"
@@ -50,9 +50,9 @@ jq -n --arg users "$users" '{
     stringData: {"users.yaml": $users},
     metadata: {annotations: ($ARGS.positional | map({"insecure-password/\(.)": "true"}) | add)}
   }' --args "${USERS[@]}" |
-  kubectl -n $SYSTEM patch secret everest-accounts --patch-file /dev/stdin
+  kubectl -n $SYSTEM patch secret openeverest-accounts --patch-file /dev/stdin
 jq -n --arg policy "$POLICY" '{data: {enabled: "true", "policy.csv": $policy}}' |
-  kubectl -n $SYSTEM patch configmap everest-rbac --patch-file /dev/stdin
+  kubectl -n $SYSTEM patch configmap openeverest-rbac --patch-file /dev/stdin
 
 kubectl create namespace $NS --dry-run=client -o yaml | kubectl apply -f -
 if ! kubectl -n $NS get secret mydb-tls >/dev/null 2>&1; then
@@ -79,7 +79,7 @@ kubectl -n $NS exec -i mydb-0 -- mongosh --quiet --tls --tlsAllowInvalidCertific
 kubectl -n $NS patch instance mydb --subresource=status --type=merge \
   -p '{"status": {"connectionSecretRef": {"name": "mydb-conn"}}}'
 
-kubectl -n $SYSTEM port-forward svc/everest "$PORT:8080" >/dev/null &
+kubectl -n $SYSTEM port-forward svc/openeverest-server "$PORT:8080" >/dev/null &
 trap 'kill $!' EXIT
 
 token() {
@@ -138,6 +138,13 @@ if [ -z "$READER" ] || [ -z "$LISTER" ] || [ -z "$OUTSIDER" ]; then
   echo "FAIL  the test users can't log in"
   exit 1
 fi
+
+echo "# Compatibility"
+stamp() {
+  kubectl get "$1" -o jsonpath='{.metadata.annotations.openeverest\.io/contract-version}'
+}
+check "the plugin is stamped for this OpenEverest" \
+  "$(stamp crd/plugins.extensions.openeverest.io)" stamp "plugins.extensions.openeverest.io/$PLUGIN"
 
 echo "# Access"
 check "lists the instances the user may read" '["mydb","starting"]' instances "$READER"

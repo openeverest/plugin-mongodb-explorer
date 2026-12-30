@@ -123,5 +123,5 @@ jobs:
         if: failure()
         run: |
           kubectl get pods -A
-          kubectl -n everest-system logs deploy/plugin-mongodb-explorer --tail=100
+          kubectl -n openeverest-system logs deploy/plugin-mongodb-explorer --tail=100
           kubectl -n mongo-e2e get events

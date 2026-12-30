@@ -5,8 +5,8 @@ They need a new repo (yes, separate from this one — call it plugin-mongo-explo
 
 2. Backend contract — the backend receives proxied requests from /v1/plugins/mongo-explorer/*. It must:
 
-Read X-Everest-User JWT (contains sub, namespaces, pluginName)
-Use that JWT as Authorization: Bearer when calling GET /v1/namespaces/{ns}/database-clusters/{name}/connection-details to fetch MongoDB credentials
+Read the delegated user token from the OpenEverest-Delegated-Token header (core's plugin proxy mints it per request, narrowed to the Plugin's spec.access.delegated.permissions)
+Use that token as Authorization: Bearer when calling GET /v1/clusters/{cluster}/namespaces/{ns}/instances/{name}/connection (instances:read-connection) to fetch MongoDB credentials
 Connect to MongoDB using those credentials, run the query, return results
 Credentials have a 15-min TTL so don't cache them
 3. Frontend contract — a TypeScript component that:

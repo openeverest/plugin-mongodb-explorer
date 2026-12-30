@@ -1,14 +1,19 @@
-apiVersion: extensions.openeverest.io/v1alpha1
+apiVersion: extensions.openeverest.io/v1
 kind: Plugin
 metadata:
   # Cluster-scoped singleton keyed by the plugin id; must not follow the release name.
   name: {{ .Chart.Name }}
+  annotations:
+    openeverest.io/contract-version: {{ index .Chart.Annotations "openeverest.io/contract-version" | quote }}
+    {{- with dig "compatibility" "acknowledge" "coreVersion" "" .Values.AsMap }}
+    openeverest.io/compatibility-acknowledged: {{ . | quote }}
+    {{- end }}
 spec:
   displayName: {{ .Values.plugin.displayName | quote }}
   description: {{ .Values.plugin.description | quote }}
   version: {{ .Chart.AppVersion | quote }}
   vendor: {{ .Values.plugin.vendor | quote }}
-  enabled: {{ .Values.plugin.enabled }}
+  state: {{ ternary "Enabled" "Disabled" .Values.plugin.enabled }}
   icon: {{ .Values.plugin.icon | quote }}
   backend:
     serviceRef:
@@ -21,6 +26,10 @@ spec:
       {{- toYaml .Values.plugin.extensionPoints | nindent 6 }}
   access:
     delegated:
+      # Core narrows the delegated user token it forwards to the backend to
+      # these permissions, within what the user may do: list the clusters,
+      # namespaces and Instances to find MongoDB instances, and read an
+      # Instance's connection details to query it.
       permissions:
         - verb: read
           resource: clusters

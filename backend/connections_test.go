@@ -182,7 +182,7 @@ func TestConnectionErrorsPassThrough(t *testing.T) {
 		_, _ = w.Write([]byte(`{"message":"connection details are not yet available"}`))
 	}))
 	defer server.Close()
-	t.Setenv("EVEREST_API_URL", server.URL)
+	setCore(t, server.URL)
 
 	request := httptest.NewRequest(http.MethodGet, "/api/databases?cluster=db&namespace=ns", nil)
 	request.Header.Set("Authorization", "Bearer jwt")
@@ -238,7 +238,7 @@ func TestDiscoveryKeepsReachableNamespaces(t *testing.T) {
 		_, _ = w.Write([]byte(body))
 	}))
 	defer server.Close()
-	t.Setenv("EVEREST_API_URL", server.URL)
+	setCore(t, server.URL)
 
 	instances, unavailable, err := discoverMongoInstances(t.Context(), "jwt")
 	if err != nil {

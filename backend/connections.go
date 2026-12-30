@@ -40,7 +40,7 @@ func getCredentials(ctx context.Context, jwt, k8sCluster, namespace, instance st
 
 // duplicatePortRe matches a port that appears twice consecutively in a MongoDB
 // URI host list, e.g. "host:27017:27017/" or "host:27017:27017,".
-// This is a known quirk of the Everest connection endpoint where the port
+// This is a known quirk of the OpenEverest connection endpoint where the port
 // field is appended again after the last replica-set member's port.
 var duplicatePortRe = regexp.MustCompile(`:([0-9]+):[0-9]+([,/?]|$)`)
 

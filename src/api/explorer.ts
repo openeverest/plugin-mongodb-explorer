@@ -8,8 +8,9 @@ import type {
   WorkbenchQueryResult,
 } from './explorer.types';
 
-// Goes through api.fetch() so the host proxy attaches the session and forwards
-// the X-Everest-User JWT to the backend.
+// Goes through api.fetch() so the host proxy validates the session and forwards
+// a delegated user token to the backend in the OpenEverest-Delegated-Token
+// header.
 async function apiFetch(path: string, opts?: RequestInit) {
   const res = await pluginFetch(`/api${path}`, opts);
   if (!res.ok) {
