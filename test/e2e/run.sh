@@ -139,6 +139,13 @@ if [ -z "$READER" ] || [ -z "$LISTER" ] || [ -z "$OUTSIDER" ]; then
   exit 1
 fi
 
+echo "# Compatibility"
+stamp() {
+  kubectl get "$1" -o jsonpath='{.metadata.annotations.openeverest\.io/contract-version}'
+}
+check "the plugin is stamped for this OpenEverest" \
+  "$(stamp crd/plugins.extensions.openeverest.io)" stamp "plugins.extensions.openeverest.io/$PLUGIN"
+
 echo "# Access"
 check "lists the instances the user may read" '["mydb","starting"]' instances "$READER"
 # Nothing else can work then.

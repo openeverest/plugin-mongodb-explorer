@@ -168,6 +168,15 @@ context and checks access and queries against a MongoDB. It adds test users,
 turns on RBAC and creates a stand-in `percona-server-mongodb` provider, so only
 run it on a throwaway cluster.
 
+### Moving to a new OpenEverest release
+
+The chart is stamped with the OpenEverest release the plugin is built against:
+`openeverest.io/contract-version` in `Chart.yaml`, which the chart also writes on
+the `Plugin`. Update it together with `OPENEVEREST_VERSION` in `test/e2e/run.sh`,
+`dev/.env.example` and `dev/Tiltfile`; the cluster test fails when the stamp doesn't
+match the OpenEverest it installs. For a patch release, keep the stamp of its minor
+release.
+
 ## Build Docker Image
 
 The frontend must be pre-built before building the Docker image:
@@ -190,6 +199,7 @@ docker build -t plugin-mongodb-explorer:dev .
 | `plugin.enabled` | Enable/disable the plugin | `true` |
 | `openeverest.url` | OpenEverest API server URL (in-cluster), `OPENEVEREST_URL` | `""`: `http://openeverest-server.<namespace>.svc:8080` |
 | `openeverest.namespace` | Namespace OpenEverest runs in, `OPENEVEREST_NAMESPACE` | `""`: the release's namespace |
+| `compatibility.acknowledge.coreVersion` | OpenEverest release to run the plugin on although it isn't [compatible](https://openeverest.io/docs/next/extend/compatibility/) | `""` |
 
 ## Backend API
 
