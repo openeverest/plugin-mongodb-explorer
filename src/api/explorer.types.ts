@@ -70,3 +70,15 @@ export interface QueryHistoryEntry {
   query: string;
   runAt: string;
 }
+
+// A cluster, or one namespace of it, whose instances couldn't be listed.
+export interface UnavailableScope {
+  k8sCluster: string;
+  namespace?: string;
+  error: string;
+}
+
+export interface MongoInstanceList {
+  instances: MongoInstanceTarget[];
+  unavailable: UnavailableScope[];
+}

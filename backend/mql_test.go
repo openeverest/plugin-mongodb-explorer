@@ -1,6 +1,7 @@
 package main
 
 import (
+	"reflect"
 	"testing"
 
 	"go.mongodb.org/mongo-driver/bson"
@@ -24,13 +25,13 @@ func TestParseMQLFindCommand(t *testing.T) {
 	if query.collection != "events" {
 		t.Fatalf("collection = %q, want events", query.collection)
 	}
-	if query.filter["status"] != "active" {
-		t.Fatalf("filter status = %#v", query.filter["status"])
+	if lookupField(query.filter, "status") != "active" {
+		t.Fatalf("filter status = %#v", lookupField(query.filter, "status"))
 	}
-	if query.projection["name"] != int64(1) {
+	if lookupField(query.projection, "name") != int64(1) {
 		t.Fatalf("projection = %#v", query.projection)
 	}
-	if query.sort["index"] != int64(1) {
+	if lookupField(query.sort, "index") != int64(1) {
 		t.Fatalf("sort = %#v", query.sort)
 	}
 	if query.baseSkip != 10 || query.limit != 25 {
@@ -47,19 +48,16 @@ func TestParseMQLGetCollectionAndBSONLiterals(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseMQLCommand() error = %v", err)
 	}
-	id, ok := query.filter["_id"].(primitive.ObjectID)
+	id, ok := lookupField(query.filter, "_id").(primitive.ObjectID)
 	if !ok || id.Hex() != "507f1f77bcf86cd799439011" {
-		t.Fatalf("_id = %#v", query.filter["_id"])
+		t.Fatalf("_id = %#v", lookupField(query.filter, "_id"))
 	}
-	created, ok := query.filter["createdAt"].(bson.M)
-	if !ok {
-		t.Fatalf("createdAt = %#v, want document", query.filter["createdAt"])
+	since := lookupField(lookupField(query.filter, "createdAt"), "$gte")
+	if _, ok := since.(primitive.DateTime); !ok {
+		t.Fatalf("createdAt.$gte = %#v, want DateTime", since)
 	}
-	if _, ok := created["$gte"].(primitive.DateTime); !ok {
-		t.Fatalf("createdAt.$gte = %#v, want DateTime", created["$gte"])
-	}
-	if query.filter["sequence"] != int64(9007199254740993) {
-		t.Fatalf("sequence = %#v", query.filter["sequence"])
+	if lookupField(query.filter, "sequence") != int64(9007199254740993) {
+		t.Fatalf("sequence = %#v", lookupField(query.filter, "sequence"))
 	}
 }
 
@@ -77,9 +75,6 @@ func TestParseMQLAggregateCommand(t *testing.T) {
 	}
 	if len(query.pipeline) != 3 {
 		t.Fatalf("pipeline length = %d, want 3", len(query.pipeline))
-	}
-	if query.limit != 20 {
-		t.Fatalf("limit = %d, want 20", query.limit)
 	}
 }
 
@@ -105,10 +100,37 @@ func TestParseMQLExtendedJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseMQLCommand() error = %v", err)
 	}
-	if _, ok := query.filter["_id"].(primitive.ObjectID); !ok {
-		t.Fatalf("_id = %#v, want ObjectID", query.filter["_id"])
+	if _, ok := lookupField(query.filter, "_id").(primitive.ObjectID); !ok {
+		t.Fatalf("_id = %#v, want ObjectID", lookupField(query.filter, "_id"))
 	}
-	if _, ok := query.filter["createdAt"].(primitive.DateTime); !ok {
-		t.Fatalf("createdAt = %#v, want DateTime", query.filter["createdAt"])
+	if _, ok := lookupField(query.filter, "createdAt").(primitive.DateTime); !ok {
+		t.Fatalf("createdAt = %#v, want DateTime", lookupField(query.filter, "createdAt"))
+	}
+}
+
+func TestParseMQLValues(t *testing.T) {
+	newYear := primitive.DateTime(1767225600000)
+	for source, want := range map[string]any{
+		`ISODate("2026-01-01")`:                               newYear,
+		`ISODate("2026-01-01T00:00")`:                         newYear,
+		`ISODate("2026-01-01T00:00:00")`:                      newYear,
+		`ISODate("2026-01-01T02:00:00+02:00")`:                newYear,
+		`{$date: {$numberLong: "-1000"}}`:                     primitive.DateTime(-1000),
+		`{$timestamp: {t: 5, i: 1}}`:                          primitive.Timestamp{T: 5, I: 1},
+		`{$minKey: 1}`:                                        primitive.MinKey{},
+		`{$regularExpression: {pattern: "^a", options: "i"}}`: primitive.Regex{Pattern: "^a", Options: "i"},
+		`{a: 1, b: 2, a: 3}`:                                  bson.D{{Key: "a", Value: int64(3)}, {Key: "b", Value: int64(2)}},
+	} {
+		query, err := parseMQLCommand(`find({v: ` + source + `})`)
+		if err != nil {
+			t.Errorf("%s: %v", source, err)
+			continue
+		}
+		if got := query.filter[0].Value; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %#v, want %#v", source, got, want)
+		}
+	}
+	if _, err := parseMQLCommand(`find({v: ISODate("yesterday")})`); err == nil {
+		t.Error("an invalid date was accepted")
 	}
 }

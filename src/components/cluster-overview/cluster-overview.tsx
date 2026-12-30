@@ -59,7 +59,11 @@ export const ClusterOverview = ({ k8sCluster, cluster, namespace }: ClusterOverv
         aria-expanded={open}
         sx={{ width: '100%', justifyContent: 'flex-start', gap: 1, px: 1.5, py: 1, textAlign: 'left' }}
       >
-        <Chip size="small" color={healthy ? 'success' : 'warning'} label={healthy ? Messages.healthy : Messages.degraded} />
+        <Chip
+          size="small"
+          color={healthy === undefined ? 'default' : healthy ? 'success' : 'warning'}
+          label={healthy === undefined ? Messages.statusUnknown : healthy ? Messages.healthy : Messages.degraded}
+        />
         <Typography variant="body2" sx={{ fontWeight: 600 }}>
           {overviewSummary(data)}
         </Typography>

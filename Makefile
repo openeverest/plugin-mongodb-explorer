@@ -5,6 +5,12 @@ K3D_CLUSTER_NAME ?= plugin-mongodb-explorer-test
 help: ## Display this help.
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} /^[a-zA-Z_0-9-]+:.*?##/ { printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
+##@ Test
+
+.PHONY: test-e2e
+test-e2e: ## Test the plugin on the current cluster (see test/e2e/run.sh).
+	./test/e2e/run.sh
+
 ##@ Cluster
 
 .PHONY: k3d-cluster-up
