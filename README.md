@@ -17,8 +17,13 @@ A generic plugin for [OpenEverest](https://github.com/openeverest/openeverest) t
 ```bash
 helm upgrade mongo-explorer oci://ghcr.io/openeverest/charts/plugin-mongodb-explorer \
    --version 0.1.14 \
-   -n everest-system --install
+   -n openeverest-system --install
 ```
+
+Install it into the namespace OpenEverest runs in: `openeverest-system` on fresh installs,
+`everest-system` on installs migrated from v1. To install it elsewhere, add
+`--set openeverest.namespace=<namespace OpenEverest runs in>` (see
+[Finding OpenEverest](#finding-openeverest)).
 
 The chart always registers the `Plugin` as `plugin-mongodb-explorer`, whatever the release
 name. Upgrading from a release that named the `Plugin` after the release (`mongo-explorer`)
@@ -28,7 +33,7 @@ to `/plugins/plugin-mongodb-explorer/…`.
 ## Uninstall
 
 ```bash
-helm uninstall mongo-explorer -n everest-system
+helm uninstall mongo-explorer -n openeverest-system
 ```
 
 ## Architecture
@@ -62,7 +67,7 @@ plugin-mongodb-explorer/
 
 ```
 Browser → GET /v1/clusters/{cluster}/plugins/{name}/api/instances
-         ↓ (host validates session, adds X-Everest-User JWT)
+         ↓ (host validates session, adds OpenEverest-Delegated-Token)
 Backend → GET /v1/clusters
           GET /v1/clusters/{cluster}/namespaces
           GET /v1/clusters/{cluster}/namespaces/{namespace}/instances
@@ -82,9 +87,24 @@ The sidebar lists only OpenEverest instances whose provider is
 navigate to its existing MongoDB Explorer tab. External MongoDB endpoints are
 not supported yet.
 
+## Finding OpenEverest
+
+The backend finds OpenEverest the way the [OpenEverest extension contract](https://github.com/openeverest/openeverest/blob/main/api/contract/ENVIRONMENT.md#extensions-finding-core) says every extension does (`backend/core.go`):
+
+| Variable | Chart value | Holds | When unset |
+|---|---|---|---|
+| `OPENEVEREST_URL` | `openeverest.url` | Base URL of the OpenEverest API server, scheme included | `http://openeverest-server.<namespace>.svc:8080`, OpenEverest's default Service in its namespace |
+| `OPENEVEREST_NAMESPACE` | `openeverest.namespace` | Namespace OpenEverest runs in | The plugin's own namespace (`POD_NAMESPACE`, which the chart sets from the downward API) |
+
+Plugin Hub sets both values when it installs the plugin. Installed by hand into the namespace OpenEverest runs in, the plugin needs neither. Installed anywhere else, set `openeverest.namespace`, and `openeverest.url` too when OpenEverest's Service has another name or port, or serves TLS. When the backend knows no namespace at all, it exits with an error naming both variables; when it cannot reach OpenEverest, the error says where it looked and what to set. It never reads the variables Kubernetes injects for other Services: the chart turns them off (`enableServiceLinks: false`).
+
+## Permissions
+
+For every request from a signed-in user, OpenEverest's plugin proxy sends the backend a delegated user token in the `OpenEverest-Delegated-Token` header, which the backend uses as `Authorization: Bearer` against the OpenEverest API. The token can do only what both the user's RBAC policy and the Plugin's `spec.access.delegated.permissions` allow. The chart declares what the backend calls: `read` on `clusters`, `namespaces` and `instances` to discover MongoDB instances, and `read-connection` on `instances` to fetch an instance's credentials.
+
 ## Prerequisites
 
-- An OpenEverest cluster with the Plugin CRD installed (Everest v2+)
+- OpenEverest 2.0.0-rc.1 or later (the Plugin is an `extensions.openeverest.io/v1` resource, the backend reads `OpenEverest-Delegated-Token`, and the UI reads the `--openeverest-*` design tokens)
 - Node.js 20+, Go 1.25+, Docker, Helm 3
 
 ## Local Development
@@ -102,8 +122,10 @@ npm run build        # outputs dist/main.js
 # Generate go.sum and download dependencies
 cd backend && go mod tidy
 
-# Set the Everest API URL (defaults to the in-cluster address)
-export EVEREST_API_URL=http://localhost:8080
+# Where OpenEverest is: outside a pod there is no POD_NAMESPACE, so set both,
+# e.g. to a `kubectl port-forward -n openeverest-system svc/openeverest-server 8081:8080`.
+export OPENEVEREST_URL=http://localhost:8081
+export OPENEVEREST_NAMESPACE=openeverest-system
 
 # The backend expects dist/main.js to exist (built above)
 go run . 
@@ -116,7 +138,7 @@ go run .
 npm run dev          # Vite dev server on http://localhost:3001
 ```
 
-Point the Everest dev environment to `http://localhost:3001/main.js` for
+Point the OpenEverest dev environment to `http://localhost:3001/main.js` for
 hot-reload during development.
 
 ## Build Docker Image
@@ -139,14 +161,15 @@ docker build -t plugin-mongodb-explorer:dev .
 | `service.port` | Service port | `8080` |
 | `plugin.displayName` | Display name in the UI | `MongoDB Explorer` |
 | `plugin.enabled` | Enable/disable the plugin | `true` |
-| `everestAPIURL` | OpenEverest API server URL (in-cluster) | `http://everest-server.everest-system.svc.cluster.local:8080` |
+| `openeverest.url` | OpenEverest API server URL (in-cluster), `OPENEVEREST_URL` | `""`: `http://openeverest-server.<namespace>.svc:8080` |
+| `openeverest.namespace` | Namespace OpenEverest runs in, `OPENEVEREST_NAMESPACE` | `""`: the release's namespace |
 
 ## Backend API
 
 The plugin backend exposes `GET /api/instances` for sidebar discovery. It returns
 instance identity and provider metadata only; MongoDB credentials are never sent
 to the browser. Discovery follows the OpenEverest cluster → namespace → instance
-hierarchy and uses the forwarded user's JWT, so OpenEverest RBAC restrictions are
+hierarchy and uses the delegated user token, so OpenEverest RBAC restrictions are
 preserved.
 
 When the user selects an instance, the backend calls the OpenEverest connection

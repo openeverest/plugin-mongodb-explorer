@@ -198,7 +198,7 @@ func TestHandleWorkbenchQueryValidatesBeforeConnecting(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, "/api/workbench/query", strings.NewReader(test.body))
-			request.Header.Set("X-Everest-User", "secret-jwt")
+			request.Header.Set("OpenEverest-Delegated-Token", "secret-jwt")
 			recorder := httptest.NewRecorder()
 
 			newMux().ServeHTTP(recorder, request)
@@ -252,7 +252,7 @@ func TestDiscoverMongoInstances(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	t.Setenv("EVEREST_API_URL", server.URL)
+	setCore(t, server.URL)
 
 	instances, err := discoverMongoInstances(t.Context(), "jwt-token")
 	if err != nil {
@@ -286,7 +286,7 @@ func TestHandleListInstancesAuthAndSchema(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer server.Close()
-	t.Setenv("EVEREST_API_URL", server.URL)
+	setCore(t, server.URL)
 
 	unauthenticated := httptest.NewRecorder()
 	newMux().ServeHTTP(unauthenticated, httptest.NewRequest(http.MethodGet, "/api/instances", nil))
@@ -317,10 +317,10 @@ func TestHandleListInstancesUpstreamError(t *testing.T) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 	}))
 	defer server.Close()
-	t.Setenv("EVEREST_API_URL", server.URL)
+	setCore(t, server.URL)
 
 	request := httptest.NewRequest(http.MethodGet, "/api/instances", nil)
-	request.Header.Set("X-Everest-User", "jwt-token")
+	request.Header.Set("OpenEverest-Delegated-Token", "jwt-token")
 	recorder := httptest.NewRecorder()
 	newMux().ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusBadGateway {

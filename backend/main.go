@@ -36,23 +36,11 @@ var iconData []byte
 // Configuration
 // ---------------------------------------------------------------------------
 
-func everestAPIURL() string {
-	// Explicit override wins (useful for local dev or air-gapped setups).
-	if v := os.Getenv("EVEREST_API_URL"); v != "" {
-		return strings.TrimRight(v, "/")
-	}
-	// Kubernetes automatically injects <SVCNAME>_SERVICE_HOST / _SERVICE_PORT
-	// for every Service in the same namespace, so we get this for free when
-	// the plugin pod runs alongside the "everest" Service in everest-system.
-	if host := os.Getenv("EVEREST_SERVICE_HOST"); host != "" {
-		port := os.Getenv("EVEREST_SERVICE_PORT")
-		if port == "" {
-			port = "8080"
-		}
-		return "http://" + host + ":" + port
-	}
-	// Fallback: stable DNS name of the everest Service.
-	return "http://everest.everest-system.svc.cluster.local:8080"
+// openeverest returns where OpenEverest is (see core.go). main checks it at
+// startup; it is read again for each request so tests can point it at a
+// fake API server.
+func openeverest() (coreLocation, error) {
+	return locateCore(os.Getenv)
 }
 
 // ---------------------------------------------------------------------------
@@ -113,7 +101,11 @@ var everestHTTPClient = &http.Client{Timeout: 15 * time.Second}
 // doEverestJSON performs an authenticated request against the OpenEverest API
 // and decodes its JSON response into destination.
 func doEverestJSON(ctx context.Context, jwt, path string, destination any) error {
-	apiURL := strings.TrimRight(everestAPIURL(), "/") + "/" + strings.TrimLeft(path, "/")
+	core, err := openeverest()
+	if err != nil {
+		return err
+	}
+	apiURL := core.URL + "/" + strings.TrimLeft(path, "/")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return err
@@ -123,7 +115,7 @@ func doEverestJSON(ctx context.Context, jwt, path string, destination any) error
 
 	resp, err := everestHTTPClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("Everest request %s failed: %w", path, err)
+		return fmt.Errorf("OpenEverest request %s failed: %w; %s", path, err, core.urlHint())
 	}
 	defer resp.Body.Close()
 
@@ -133,18 +125,22 @@ func doEverestJSON(ctx context.Context, jwt, path string, destination any) error
 		if message == "" {
 			message = http.StatusText(resp.StatusCode)
 		}
-		return fmt.Errorf("Everest request %s returned %d: %s", path, resp.StatusCode, message)
+		return fmt.Errorf("OpenEverest request %s returned %d: %s", path, resp.StatusCode, message)
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(destination); err != nil {
-		return fmt.Errorf("decode Everest response %s: %w", path, err)
+		return fmt.Errorf("decode OpenEverest response %s: %w", path, err)
 	}
 	return nil
 }
 
 func getCredentials(ctx context.Context, jwt, k8sCluster, namespace, instance string) (*Credentials, error) {
+	core, err := openeverest()
+	if err != nil {
+		return nil, err
+	}
 	apiURL := fmt.Sprintf("%s/v1/clusters/%s/namespaces/%s/instances/%s/connection",
-		everestAPIURL(),
+		core.URL,
 		url.PathEscape(k8sCluster),
 		url.PathEscape(namespace),
 		url.PathEscape(instance),
@@ -158,7 +154,7 @@ func getCredentials(ctx context.Context, jwt, k8sCluster, namespace, instance st
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("credentials request failed: %w", err)
+		return nil, fmt.Errorf("credentials request failed: %w; %s", err, core.urlHint())
 	}
 	defer resp.Body.Close()
 
@@ -176,7 +172,7 @@ func getCredentials(ctx context.Context, jwt, k8sCluster, namespace, instance st
 
 // duplicatePortRe matches a port that appears twice consecutively in a MongoDB
 // URI host list, e.g. "host:27017:27017/" or "host:27017:27017,".
-// This is a known quirk of the Everest connection endpoint where the port
+// This is a known quirk of the OpenEverest connection endpoint where the port
 // field is appended again after the last replica-set member's port.
 var duplicatePortRe = regexp.MustCompile(`:([0-9]+):[0-9]+([,/?]|$)`)
 
@@ -242,24 +238,18 @@ func getMongoClient(ctx context.Context, creds *Credentials, cacheKey string) (*
 }
 
 // ---------------------------------------------------------------------------
-// Helper: extract the X-Everest-User JWT and required query params
+// Helper: extract the delegated user token and required query params
 // ---------------------------------------------------------------------------
 
-// extractJWT returns the bearer token the backend should use when calling
-// the Everest credential broker.
-//
-// Precedence:
-//  1. X-Everest-User — set by the host proxy once that feature is live.
-//  2. Authorization: Bearer <token> — forwarded by the proxy in the
-//     meantime and usable directly against the Everest API.
+// extractJWT returns the bearer token the backend uses when calling the
+// OpenEverest API for the signed-in user: the delegated user token from
+// OpenEverest-Delegated-Token, or a direct request's Authorization: Bearer
+// (see userToken).
 func extractJWT(r *http.Request) (string, error) {
-	if v := r.Header.Get("X-Everest-User"); v != "" {
+	if v := userToken(r); v != "" {
 		return v, nil
 	}
-	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
-		return strings.TrimPrefix(auth, "Bearer "), nil
-	}
-	return "", fmt.Errorf("no auth token: expected X-Everest-User header or Authorization: Bearer")
+	return "", fmt.Errorf("no auth token: expected %s header or Authorization: Bearer", delegatedTokenHeader)
 }
 
 func extractParams(r *http.Request) (jwt, k8sCluster, instance, namespace string, err error) {
@@ -1158,6 +1148,10 @@ func newMux() *http.ServeMux {
 }
 
 func main() {
+	core, err := openeverest()
+	if err != nil {
+		log.Fatal(err)
+	}
 	mux := newMux()
 
 	port := os.Getenv("PORT")
@@ -1165,7 +1159,7 @@ func main() {
 		port = "8080"
 	}
 	addr := ":" + port
-	log.Printf("mongo-explorer backend listening on %s", addr)
+	log.Printf("mongo-explorer backend listening on %s (OpenEverest API: %s, namespace %s)", addr, core.URL, core.Namespace)
 	if err := http.ListenAndServe(addr, mux); err != nil {
 		log.Fatal(err)
 	}
