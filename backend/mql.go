@@ -10,7 +10,6 @@ import (
 
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
 type mqlParser struct {
@@ -40,7 +39,7 @@ func parseMQLCommand(source string) (*parsedWorkbenchQuery, error) {
 	parsed := &parsedWorkbenchQuery{
 		collection: collection,
 		limit:      maxQueryLimit,
-		filter:     bson.M{},
+		filter:     bson.D{},
 	}
 
 	switch method {
@@ -50,14 +49,14 @@ func parseMQLCommand(source string) (*parsedWorkbenchQuery, error) {
 			return nil, fmt.Errorf("find accepts at most a filter and projection")
 		}
 		if len(args) > 0 {
-			filter, err := mqlDocument(args[0], "find filter")
+			filter, err := bsonDocument(args[0], "find filter")
 			if err != nil {
 				return nil, err
 			}
 			parsed.filter = filter
 		}
 		if len(args) > 1 {
-			projection, err := mqlDocument(args[1], "find projection")
+			projection, err := bsonDocument(args[1], "find projection")
 			if err != nil {
 				return nil, err
 			}
@@ -72,30 +71,9 @@ func parseMQLCommand(source string) (*parsedWorkbenchQuery, error) {
 		if !ok {
 			return nil, fmt.Errorf("aggregate pipeline must be an array")
 		}
-		parsed.pipeline = make(mongo.Pipeline, 0, len(stages))
-		parsed.limit = maxQueryLimit
-		for index, value := range stages {
-			stage, err := mqlDocument(value, fmt.Sprintf("pipeline stage %d", index+1))
-			if err != nil {
-				return nil, err
-			}
-			if len(stage) != 1 {
-				return nil, fmt.Errorf("pipeline stage %d must contain exactly one operator", index+1)
-			}
-			if _, exists := stage["$out"]; exists {
-				return nil, fmt.Errorf("pipeline stage $out is disabled in the read-only workbench")
-			}
-			if _, exists := stage["$merge"]; exists {
-				return nil, fmt.Errorf("pipeline stage $merge is disabled in the read-only workbench")
-			}
-			if value, exists := stage["$limit"]; exists {
-				limit, err := mqlPositiveInteger(value, "$limit")
-				if err != nil {
-					return nil, err
-				}
-				parsed.limit = min(parsed.limit, limit)
-			}
-			parsed.pipeline = append(parsed.pipeline, bson.D{{Key: stageKey(stage), Value: stage[stageKey(stage)]}})
+		parsed.pipeline, err = parsePipeline(stages)
+		if err != nil {
+			return nil, err
 		}
 	default:
 		return nil, fmt.Errorf("unsupported command %q; use find or aggregate", method)
@@ -130,12 +108,12 @@ func parseMQLCommand(source string) (*parsedWorkbenchQuery, error) {
 			if parsed.mode != "find" || len(chainArgs) != 1 {
 				return nil, fmt.Errorf("project requires one projection object after find")
 			}
-			parsed.projection, err = mqlDocument(chainArgs[0], "project")
+			parsed.projection, err = bsonDocument(chainArgs[0], "project")
 		case "sort":
 			if parsed.mode != "find" || len(chainArgs) != 1 {
 				return nil, fmt.Errorf("sort requires one sort object after find")
 			}
-			parsed.sort, err = mqlDocument(chainArgs[0], "sort")
+			parsed.sort, err = bsonDocument(chainArgs[0], "sort")
 		case "skip":
 			if parsed.mode != "find" || len(chainArgs) != 1 {
 				return nil, fmt.Errorf("skip requires one number after find")
@@ -258,7 +236,7 @@ func (p *mqlParser) parseValue() (any, error) {
 
 func (p *mqlParser) parseObject() (any, error) {
 	p.pos++
-	document := bson.M{}
+	document := bson.D{}
 	p.skipSpace()
 	if p.consume('}') {
 		return document, nil
@@ -283,7 +261,7 @@ func (p *mqlParser) parseObject() (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		document[key] = value
+		document = setField(document, key, value)
 		p.skipSpace()
 		if p.consume('}') {
 			return convertExtendedJSON(document)
@@ -296,6 +274,28 @@ func (p *mqlParser) parseObject() (any, error) {
 			return convertExtendedJSON(document)
 		}
 	}
+}
+
+// setField appends a field. As in JavaScript, a repeated key replaces the
+// earlier value.
+func setField(document bson.D, key string, value any) bson.D {
+	for i := range document {
+		if document[i].Key == key {
+			document[i].Value = value
+			return document
+		}
+	}
+	return append(document, bson.E{Key: key, Value: value})
+}
+
+func lookupField(value any, key string) any {
+	document, _ := value.(bson.D)
+	for _, field := range document {
+		if field.Key == key {
+			return field.Value
+		}
+	}
+	return nil
 }
 
 func (p *mqlParser) parseArray() (bson.A, error) {
@@ -440,11 +440,7 @@ func (p *mqlParser) parseBSONConstructor(name string) (any, error) {
 		if !ok {
 			return nil, fmt.Errorf("%s requires an ISO date string", name)
 		}
-		parsed, err := time.Parse(time.RFC3339, value)
-		if err != nil {
-			return nil, fmt.Errorf("%s requires an RFC3339 date: %w", name, err)
-		}
-		return primitive.NewDateTimeFromTime(parsed), nil
+		return parseDate(value)
 	case "NumberInt":
 		value, err := strconv.ParseInt(fmt.Sprint(args[0]), 10, 32)
 		return int32(value), err
@@ -462,79 +458,82 @@ func (p *mqlParser) parseBSONConstructor(name string) (any, error) {
 	}
 }
 
-func convertExtendedJSON(document bson.M) (any, error) {
+// parseDate accepts what mongosh's ISODate does: without a time zone it's UTC.
+func parseDate(value string) (any, error) {
+	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02T15:04", time.DateOnly} {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			return primitive.NewDateTimeFromTime(parsed), nil
+		}
+	}
+	return nil, fmt.Errorf("invalid date %q: use YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ", value)
+}
+
+func convertExtendedJSON(document bson.D) (any, error) {
 	if len(document) != 1 {
 		return document, nil
 	}
-	for marker, raw := range document {
-		switch marker {
-		case "$oid":
-			value, ok := raw.(string)
-			if !ok {
-				return nil, fmt.Errorf("$oid must be a string")
-			}
-			return primitive.ObjectIDFromHex(value)
-		case "$date":
-			value, ok := raw.(string)
-			if !ok {
-				return nil, fmt.Errorf("$date must be an RFC3339 string")
-			}
-			parsed, err := time.Parse(time.RFC3339, value)
-			return primitive.NewDateTimeFromTime(parsed), err
-		case "$numberInt":
-			value, err := strconv.ParseInt(fmt.Sprint(raw), 10, 32)
-			return int32(value), err
-		case "$numberLong":
-			value, err := strconv.ParseInt(fmt.Sprint(raw), 10, 64)
-			return value, err
-		case "$numberDouble":
-			return strconv.ParseFloat(fmt.Sprint(raw), 64)
-		case "$numberDecimal":
-			return primitive.ParseDecimal128(fmt.Sprint(raw))
-		case "$binary":
-			binary, ok := raw.(bson.M)
-			if !ok {
-				return document, nil
-			}
-			encoded, dataOK := binary["base64"].(string)
-			subtype, subtypeOK := binary["subType"].(string)
-			if !dataOK || !subtypeOK {
-				return document, nil
-			}
-			data, err := base64.StdEncoding.DecodeString(encoded)
-			if err != nil {
-				return nil, err
-			}
-			kind, err := strconv.ParseUint(subtype, 16, 8)
-			if err != nil {
-				return nil, err
-			}
-			return primitive.Binary{Subtype: byte(kind), Data: data}, nil
-		case "$regularExpression":
-			regex, ok := raw.(bson.M)
-			if !ok {
-				return document, nil
-			}
-			pattern, patternOK := regex["pattern"].(string)
-			options, optionsOK := regex["options"].(string)
-			if !patternOK || !optionsOK {
-				return document, nil
-			}
-			return primitive.Regex{Pattern: pattern, Options: options}, nil
+	marker, raw := document[0].Key, document[0].Value
+	switch marker {
+	case "$oid":
+		value, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("$oid must be a string")
 		}
+		return primitive.ObjectIDFromHex(value)
+	case "$date":
+		switch value := raw.(type) {
+		case string:
+			return parseDate(value)
+		case int64:
+			return primitive.DateTime(value), nil
+		default:
+			return nil, fmt.Errorf("$date must be a date string or $numberLong milliseconds")
+		}
+	case "$numberInt":
+		value, err := strconv.ParseInt(fmt.Sprint(raw), 10, 32)
+		return int32(value), err
+	case "$numberLong":
+		value, err := strconv.ParseInt(fmt.Sprint(raw), 10, 64)
+		return value, err
+	case "$numberDouble":
+		return strconv.ParseFloat(fmt.Sprint(raw), 64)
+	case "$numberDecimal":
+		return primitive.ParseDecimal128(fmt.Sprint(raw))
+	case "$binary":
+		encoded, dataOK := lookupField(raw, "base64").(string)
+		subtype, subtypeOK := lookupField(raw, "subType").(string)
+		if !dataOK || !subtypeOK {
+			return document, nil
+		}
+		data, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return nil, err
+		}
+		kind, err := strconv.ParseUint(subtype, 16, 8)
+		if err != nil {
+			return nil, err
+		}
+		return primitive.Binary{Subtype: byte(kind), Data: data}, nil
+	case "$regularExpression":
+		pattern, patternOK := lookupField(raw, "pattern").(string)
+		options, optionsOK := lookupField(raw, "options").(string)
+		if !patternOK || !optionsOK {
+			return document, nil
+		}
+		return primitive.Regex{Pattern: pattern, Options: options}, nil
+	case "$timestamp":
+		seconds, secondsOK := lookupField(raw, "t").(int64)
+		increment, incrementOK := lookupField(raw, "i").(int64)
+		if !secondsOK || !incrementOK {
+			return document, nil
+		}
+		return primitive.Timestamp{T: uint32(seconds), I: uint32(increment)}, nil
+	case "$minKey":
+		return primitive.MinKey{}, nil
+	case "$maxKey":
+		return primitive.MaxKey{}, nil
 	}
 	return document, nil
-}
-
-func mqlDocument(value any, field string) (bson.M, error) {
-	switch document := value.(type) {
-	case bson.M:
-		return document, nil
-	case primitive.ObjectID:
-		return nil, fmt.Errorf("%s must be an object, got ObjectId", field)
-	default:
-		return nil, fmt.Errorf("%s must be an object", field)
-	}
 }
 
 func mqlPositiveInteger(value any, field string) (int64, error) {

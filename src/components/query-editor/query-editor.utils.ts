@@ -153,12 +153,6 @@ export function validateQuerySource(mode: QueryEditorMode, source: string): stri
     if (operator === '$out' || operator === '$merge') {
       return `${operator} is disabled in the read-only workbench.`;
     }
-    if (
-      operator === '$limit' &&
-      (!Number.isInteger(stage[operator]) || stage[operator] < 1 || stage[operator] > 1000)
-    ) {
-      return '$limit must be an integer between 1 and 1,000.';
-    }
   }
   return null;
 }
@@ -191,7 +185,8 @@ export function buildBrowseQuery(fields: BrowseQueryFields): string {
   const filterError = validateQuerySource('filter', fields.filter);
   if (filterError) throw new Error(filterError);
 
-  const command: Record<string, unknown> = { filter: JSON.parse(fields.filter) };
+  // The text is kept as typed: parsing it would round large integers.
+  const command = [`"filter":${fields.filter.trim()}`];
   for (const [name, source] of [
     ['projection', fields.projection],
     ['sort', fields.sort],
@@ -206,18 +201,28 @@ export function buildBrowseQuery(fields: BrowseQueryFields): string {
     if (!value || Array.isArray(value) || typeof value !== 'object') {
       throw new Error(`${name} must be a JSON object.`);
     }
-    command[name] = value;
+    command.push(`"${name}":${source.trim()}`);
   }
   const limit = Number(fields.limit);
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
     throw new Error('Limit must be an integer between 1 and 1,000.');
   }
-  command.limit = limit;
-  return JSON.stringify(command);
+  command.push(`"limit":${limit}`);
+  return `{${command.join(',')}}`;
+}
+
+// JavaScript rounds integers beyond 2^53, so write them as $numberLong before
+// parsing. Strings are matched only to skip over them.
+export function exactIntegers(source: string): string {
+  return source.replace(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, (token) => {
+    if (!/^-?\d+$/.test(token) || Number.isSafeInteger(Number(token))) return token;
+    const fitsInt64 = BigInt.asIntN(64, BigInt(token)) === BigInt(token);
+    return fitsInt64 ? `{"$numberLong":"${token}"}` : token;
+  });
 }
 
 export function browseQueryFields(source: string): BrowseQueryFields {
-  const command = JSON.parse(source) as Record<string, unknown>;
+  const command = JSON.parse(exactIntegers(source)) as Record<string, unknown>;
   return {
     filter: JSON.stringify(command.filter ?? {}, null, 2),
     projection: command.projection ? JSON.stringify(command.projection, null, 2) : '',

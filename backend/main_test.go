@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,14 +65,82 @@ func TestParseWorkbenchFindQuery(t *testing.T) {
 	if query.limit != 25 {
 		t.Fatalf("limit = %d, want 25", query.limit)
 	}
-	if _, ok := query.filter["active"]; !ok {
-		t.Fatal("filter did not preserve fields")
+	wantProjection := bson.D{{Key: "name", Value: int32(1)}, {Key: "password", Value: int32(0)}}
+	if !reflect.DeepEqual(query.projection, wantProjection) {
+		t.Fatalf("projection = %#v, want %#v", query.projection, wantProjection)
 	}
-	if _, ok := query.projection["name"]; !ok {
-		t.Fatal("projection did not preserve fields")
+	if len(query.filter) != 2 || query.filter[1] != (bson.E{Key: "active", Value: true}) {
+		t.Fatalf("filter = %#v", query.filter)
 	}
-	if _, ok := query.sort["createdAt"]; !ok {
-		t.Fatal("sort did not preserve fields")
+}
+
+func TestQueriesKeepFieldOrder(t *testing.T) {
+	const fields = `{"z": 1, "y": 1, "x": 1, "w": 1, "v": 1}`
+	keys := func(document bson.D) string {
+		names := ""
+		for _, field := range document {
+			names += field.Key
+		}
+		return names
+	}
+	for _, test := range []struct{ mode, source string }{
+		{"find", `{"filter": {"position": ` + fields + `}, "sort": ` + fields + `}`},
+		{"mql", `find({position: ` + fields + `}).sort(` + fields + `)`},
+	} {
+		query, err := parseWorkbenchQuery(test.mode, test.source)
+		if err != nil {
+			t.Fatalf("%s: %v", test.mode, err)
+		}
+		if got := keys(query.sort); got != "zyxwv" {
+			t.Errorf("%s sort order = %q", test.mode, got)
+		}
+		if got := keys(query.filter[0].Value.(bson.D)); got != "zyxwv" {
+			t.Errorf("%s filter order = %q", test.mode, got)
+		}
+	}
+	for _, test := range []struct{ mode, source string }{
+		{"aggregate", `[{"$sort": ` + fields + `}]`},
+		{"mql", `aggregate([{$sort: ` + fields + `}])`},
+	} {
+		query, err := parseWorkbenchQuery(test.mode, test.source)
+		if err != nil {
+			t.Fatalf("%s: %v", test.mode, err)
+		}
+		if got := keys(query.pipeline[0][0].Value.(bson.D)); got != "zyxwv" {
+			t.Errorf("%s $sort order = %q", test.mode, got)
+		}
+	}
+}
+
+// A $limit before $unwind or $lookup says nothing about the number of results.
+func TestStageLimitDoesNotCapResults(t *testing.T) {
+	for _, test := range []struct{ mode, source string }{
+		{"aggregate", `[{"$limit": 2}, {"$unwind": "$tags"}, {"$limit": 5000}]`},
+		{"mql", `aggregate([{$limit: 2}, {$unwind: "$tags"}, {$limit: 5000}])`},
+	} {
+		query, err := parseWorkbenchQuery(test.mode, test.source)
+		if err != nil {
+			t.Fatalf("%s: %v", test.mode, err)
+		}
+		if query.limit != maxQueryLimit {
+			t.Errorf("%s limit = %d, want %d", test.mode, query.limit, maxQueryLimit)
+		}
+	}
+}
+
+func TestResultsKeepLargeIntegers(t *testing.T) {
+	document := bson.D{
+		{Key: "safe", Value: int64(9007199254740991)},
+		{Key: "large", Value: int64(9007199254740993)},
+		{Key: "nested", Value: bson.A{bson.D{{Key: "n", Value: int64(-9007199254740993)}}}},
+	}
+	encoded, err := bson.MarshalExtJSON(exactIntegers(document), false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"safe":9007199254740991,"large":{"$numberLong":"9007199254740993"},"nested":[{"n":{"$numberLong":"-9007199254740993"}}]}`
+	if string(encoded) != want {
+		t.Fatalf("encoded = %s, want %s", encoded, want)
 	}
 }
 
@@ -113,9 +182,6 @@ func TestParseWorkbenchAggregation(t *testing.T) {
 	}
 	if len(query.pipeline) != 3 {
 		t.Fatalf("pipeline length = %d, want 3 before paging limits are added", len(query.pipeline))
-	}
-	if query.limit != 50 {
-		t.Fatalf("query limit = %d, want 50", query.limit)
 	}
 }
 
@@ -229,9 +295,12 @@ func TestHandleWorkbenchQueryRequiresAuth(t *testing.T) {
 }
 
 func TestDiscoverMongoInstances(t *testing.T) {
+	var mu sync.Mutex
 	var authorizationHeaders []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		authorizationHeaders = append(authorizationHeaders, r.Header.Get("Authorization"))
+		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 
 		switch {
@@ -254,7 +323,7 @@ func TestDiscoverMongoInstances(t *testing.T) {
 	defer server.Close()
 	setCore(t, server.URL)
 
-	instances, err := discoverMongoInstances(t.Context(), "jwt-token")
+	instances, _, err := discoverMongoInstances(t.Context(), "jwt-token")
 	if err != nil {
 		t.Fatalf("discoverMongoInstances() error = %v", err)
 	}
@@ -323,8 +392,8 @@ func TestHandleListInstancesUpstreamError(t *testing.T) {
 	request.Header.Set("OpenEverest-Delegated-Token", "jwt-token")
 	recorder := httptest.NewRecorder()
 	newMux().ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusBadGateway {
-		t.Fatalf("upstream error status = %d, want %d", recorder.Code, http.StatusBadGateway)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("upstream error status = %d, want %d", recorder.Code, http.StatusForbidden)
 	}
 	if strings.Contains(recorder.Body.String(), "jwt-token") {
 		t.Fatal("error response must not expose the JWT")

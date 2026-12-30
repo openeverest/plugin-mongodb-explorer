@@ -32,8 +32,7 @@ export const MongoExplorer = ({ target }: MongoExplorerProps) => {
           </Typography>
           <QueryPanel
             {...instance}
-            initialDb={selected?.db ?? null}
-            initialCollection={selected?.collection ?? null}
+            selection={selected}
           />
         </Box>
       </Stack>

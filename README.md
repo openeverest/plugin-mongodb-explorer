@@ -14,9 +14,10 @@ A generic plugin for [OpenEverest](https://github.com/openeverest/openeverest) t
 
 ## Install with Helm
 
+Requires OpenEverest 2.0.0-rc.1 or later.
+
 ```bash
 helm upgrade mongo-explorer oci://ghcr.io/openeverest/charts/plugin-mongodb-explorer \
-   --version 0.1.14 \
    -n openeverest-system --install
 ```
 
@@ -29,6 +30,25 @@ The chart always registers the `Plugin` as `plugin-mongodb-explorer`, whatever t
 name. Upgrading from a release that named the `Plugin` after the release (`mongo-explorer`)
 replaces that `Plugin` with the new one; its UI pages move from `/plugins/mongo-explorer/…`
 to `/plugins/plugin-mongodb-explorer/…`.
+
+## Permissions
+
+The plugin acts as the user who opens it, so it shows only what that user can access. With
+RBAC enabled, a user who isn't an admin needs:
+
+```csv
+p, role:mongo-reader, plugins, use, main/plugin-mongodb-explorer
+p, role:mongo-reader, clusters, read, main
+p, role:mongo-reader, namespaces, read, main/my-namespace
+p, role:mongo-reader, instances, read, main/my-namespace/*
+p, role:mongo-reader, instances, read-connection, main/my-namespace/*
+```
+
+Without `clusters`, `namespaces` or `instances` `read`, instances are missing from the sidebar
+page. Without `read-connection`, opening one is refused.
+
+`read-connection` also lets the user see the instance's credentials in OpenEverest. The plugin
+connects with those credentials: it only runs reads, but it doesn't narrow what can be read.
 
 ## Uninstall
 
@@ -73,7 +93,7 @@ Backend → GET /v1/clusters
           GET /v1/clusters/{cluster}/namespaces/{namespace}/instances
          ↓ (selected PSMDB instance)
 Backend → GET /v1/clusters/{cluster}/namespaces/{namespace}/instances/{name}/connection
-         ↓ (short-lived credentials)
+         ↓ (connection details)
 MongoDB → list databases / run query
          ↓
 Browser ← JSON results
@@ -141,6 +161,13 @@ npm run dev          # Vite dev server on http://localhost:3001
 Point the OpenEverest dev environment to `http://localhost:3001/main.js` for
 hot-reload during development.
 
+### Cluster test
+
+`make test-e2e` installs OpenEverest and the plugin on the current `kubectl`
+context and checks access and queries against a MongoDB. It adds test users,
+turns on RBAC and creates a stand-in `percona-server-mongodb` provider, so only
+run it on a throwaway cluster.
+
 ## Build Docker Image
 
 The frontend must be pre-built before building the Docker image:
@@ -173,7 +200,7 @@ hierarchy and uses the delegated user token, so OpenEverest RBAC restrictions ar
 preserved.
 
 When the user selects an instance, the backend calls the OpenEverest connection
-endpoint to obtain short-lived credentials and uses them to query MongoDB:
+endpoint for the instance's credentials and uses them to query MongoDB:
 
 ```text
 GET /v1/clusters/{cluster}/namespaces/{namespace}/instances/{name}/connection
@@ -188,9 +215,11 @@ API and connection endpoint.
 Queries are decoded as MongoDB Extended JSON in the backend, so values such as
 `ObjectId` and `Date` keep their BSON types.
 
+Integers beyond 2^53 are returned as `{"$numberLong": "…"}`, because JavaScript would round them.
+
 Find mode accepts an object with `filter`, `projection`, `sort`, and `limit`
 fields. Aggregate mode accepts a pipeline array. Requests are capped at 1,000
-documents and 25 seconds; `$out` and `$merge` are rejected so the workbench
+documents and 25 seconds, and a page to 8 MB of documents; `$out` and `$merge` are rejected so the workbench
 remains read-only.
 
 The existing `POST /api/query` endpoint remains available for compatibility.

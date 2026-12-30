@@ -41,6 +41,9 @@ spec:
           env:
             - name: PORT
               value: {{ .Values.service.port | quote }}
+            # Lets the Go runtime collect garbage before the pod runs out of memory.
+            - name: GOMEMLIMIT
+              value: {{ .Values.goMemLimit | quote }}
             {{- /* dig: values reused from releases predating openeverest.* lack them. */}}
             {{- with dig "openeverest" "url" "" .Values.AsMap }}
             - name: OPENEVEREST_URL
